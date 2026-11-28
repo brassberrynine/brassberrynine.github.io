@@ -13,6 +13,13 @@ Family portfolio tracker (stocks, MFs, FDs, PPF/EPF/NPS…). Static PWA: all dat
 2. Bump `APP_VERSION` in `js/app.js`, `VERSION` in `sw.js`, and `version` (+ notes) in `version.json` to the same number.
 3. Commit / push. Installed apps show "Update available"; tapping Update now refreshes the app files (portfolio data is kept).
 
+## What's new in 2.3.0
+- Back on Home asks before exiting (default; Settings › Back button).
+- Import: asks whose holdings and which account, reads holder / PAN / client ID / as-on date from the file, shows differences and applies the latest. Upstox xlsx and Mehta Equities PDF (rotated pages) parsed; rows without a symbol keep the statement price.
+- Settings › Brokers, banks & accounts.
+- Holdings: Unlisted, delisted & zero-value section; per-stock Listing status.
+- Advances / declines column list; dashboard allocation chips.
+
 ## What's new in 2.2.0
 - Profiles (menu): per-person name, DOB, PAN, Aadhaar, banks; Scan PAN / Aadhaar fills them from a photo.
 - FD scan: PDF / photo of an FD receipt fills bank, principal, rate, dates, FD no., maturity amount. OCR runs on the device (lib/ocr, tesseract.js). Receipt saved to Documents › FD receipts.

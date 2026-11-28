@@ -1,10 +1,12 @@
 {
-  "version": "2.2.0",
+  "version": "2.3.0",
   "notes": [
-    "Profiles screen in the menu: name, date of birth, PAN, Aadhaar, bank accounts for each person, with Scan PAN / Aadhaar",
-    "Scan FD receipts (PDF or photo): details are filled in automatically and the receipt is saved in Documents › FD receipts",
-    "FD maturity reminders: dashboard alerts, phone notifications and calendar export",
-    "Documents screen: all receipts and ID proofs in folders",
-    "Analysis in the menu: sector-wise, industry, concentration, asset mix, FD ladder, income and tax view"
+    "Back on Home now asks: Exit Dugar Portfolio? Yes / No",
+    "Import asks whose holdings and which account every time, shows the name, PAN and client ID on the statement, then shows what changed before saving",
+    "Upstox holdings files read correctly (current qty, market rate); Mehta Equities PDF reports supported; photos, PDF, Excel, CSV, text accepted",
+    "Brokers, banks & accounts screen in Settings: set each account's broker or bank (ICICI Bank, Kotak, IFA Planet...) and add your own",
+    "Unlisted, delisted & zero-value shares get their own section in Holdings",
+    "Advances / declines: column list with LTP, previous close, % change and ₹ change",
+    "Dashboard allocation by sector, industry, person, broker, stocks vs funds vs FD and FD by bank"
   ]
 }

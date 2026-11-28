@@ -157,6 +157,8 @@
     var qty = +h.qty || 0, avg = +h.avgPrice || 0;
     var price = q && isFinite(q.price) ? q.price : NaN;
     var prev = q && isFinite(q.prevClose) ? q.prevClose : NaN;
+    var fromFile = false;
+    if (isNaN(price) && +h.lastPrice > 0) { price = +h.lastPrice; fromFile = true; } // price from the imported statement
     var cost = qty * avg;
     var short = h.position === 'short';
     var hasPrice = !isNaN(price);
@@ -164,7 +166,7 @@
     var pnl = hasPrice ? (short ? cost - mv : mv - cost) : 0;
     var day = (hasPrice && !isNaN(prev)) ? qty * (price - prev) * (short ? -1 : 1) : 0;
     // priceSource: 'live' (fresh quote), 'stale' (last known price; latest refresh failed), 'cost' (no price ever -> valued at cost)
-    var src = hasPrice ? (q.stale ? 'stale' : 'live') : 'cost';
+    var src = fromFile ? 'file' : (hasPrice ? (q.stale ? 'stale' : 'live') : 'cost');
     return {
       price: price, prevClose: prev, hasPrice: hasPrice, priceSource: src, priceTime: q && q.time,
       exposure: cost, marketValue: mv,
@@ -505,25 +507,26 @@
   }
 
   var FIELD_ALIASES = {
-    symbol: ['symbol', 'trading symbol', 'tradingsymbol', 'scrip', 'scrip code', 'scrip name', 'ticker', 'stock symbol', 'nse symbol', 'bse code', 'instrument', 'stock'],
-    name: ['name', 'company', 'company name', 'security', 'security name', 'stock name', 'scheme', 'scheme name', 'fund', 'fund name', 'description', 'isin description', 'particulars'],
-    isin: ['isin', 'isin code', 'isin no'],
-    qty: ['qty', 'quantity', 'qty.', 'shares', 'no of shares', 'no. of shares', 'units', 'balance', 'current bal', 'free bal', 'holding', 'holdings', 'quantity available', 'total qty', 'net qty', 'available qty', 'balance units', 'closing balance'],
-    avg: ['avg', 'avg.', 'avg cost', 'avg. cost', 'average cost', 'avg price', 'avg. price', 'average price', 'buy price', 'buy avg', 'buy avg.', 'cost price', 'purchase price', 'avg buy price', 'average buy price', 'buy rate', 'rate', 'avg rate', 'average'],
+    symbol: ['symbol', 'nse code', 'stock code', 'security code', 'scrip id', 'trading symbol', 'tradingsymbol', 'scrip', 'scrip code', 'ticker', 'stock symbol', 'nse symbol', 'bse code', 'instrument', 'stock'],
+    name: ['name', 'scrip name', 'scrip description', 'security description', 'instrument name', 'company', 'company name', 'security', 'security name', 'stock name', 'scheme', 'scheme name', 'fund', 'fund name', 'description', 'isin description', 'particulars'],
+    isin: ['isin', 'isin code', 'isin no', 'isin number'],
+    qty: ['qty', 'quantity', 'current qty', 'quantity held', 'holding qty', 'net balance', 'closing balance', 'closing qty', 'total quantity', 'settled qty', 'dp qty', 'demat qty', 'qty.', 'shares', 'no of shares', 'no. of shares', 'units', 'balance', 'current bal', 'free bal', 'holding', 'holdings', 'quantity available', 'total qty', 'net qty', 'available qty', 'balance units', 'closing balance'],
+    avg: ['avg rate', 'avg. rate', 'average rate', 'purchase rate', 'wap', 'weighted avg', 'weighted average price', 'cost rate', 'holding price', 'avg', 'avg.', 'avg cost', 'avg. cost', 'average cost', 'avg price', 'avg. price', 'average price', 'buy price', 'buy avg', 'buy avg.', 'cost price', 'purchase price', 'avg buy price', 'average buy price', 'buy rate', 'rate', 'avg rate', 'average'],
     invested: ['invested', 'invested value', 'invested amount', 'investment', 'buy value', 'cost value', 'total cost', 'purchase value', 'cost', 'amount invested', 'amount'],
-    ltp: ['ltp', 'cmp', 'current price', 'close', 'close price', 'closing price', 'market price', 'last price', 'nav', 'price'],
-    value: ['current value', 'market value', 'cur. val', 'present value', 'value', 'valuation', 'mkt value'],
+    ltp: ['market rate', 'closing rate', 'mkt rate', 'current rate', 'last traded price', 'previous close', 'ltp', 'cmp', 'current price', 'close', 'close price', 'closing price', 'market price', 'last price', 'nav', 'price'],
+    value: ['holding value', 'total value', 'market val', 'value at cmp', 'current value', 'market value', 'cur. val', 'present value', 'value', 'valuation', 'mkt value'],
     exchange: ['exchange', 'exch', 'exch.', 'segment'],
-    date: ['date', 'buy date', 'purchase date', 'trade date', 'investment date'],
+    date: ['date', 'acquisition date', 'allotment date', 'buy date', 'purchase date', 'trade date', 'investment date'],
     member: ['member', 'owner', 'holder', 'account', 'family member', 'name of holder'],
     position: ['position', 'side', 'type', 'buy/sell', 'long/short']
   };
 
   function normHeader(h) { return String(h || '').toLowerCase().replace(/[_\-]+/g, ' ').replace(/\s+/g, ' ').replace(/[()₹:]/g, '').replace(/\brs\b/g, '').trim(); }
 
+  var IGNORE_HEADERS = /^(value date|valuation date|report date|freeze qty|frozen qty|locked qty|lock in qty|pledge qty|pledged qty|remat qty|demat pending|earmarked qty|lien qty|sr no|sr|s no|no)$/;
   function mapHeader(h) {
     var n = normHeader(h);
-    if (!n) return null;
+    if (!n || IGNORE_HEADERS.test(n)) return null;
     var best = null, bestLen = 0;
     Object.keys(FIELD_ALIASES).forEach(function (f) {
       FIELD_ALIASES[f].forEach(function (a) {
@@ -555,7 +558,52 @@
       if (f && used[f] === undefined) { used[f] = i; map[i] = f; }
       else map[i] = '';
     });
+    // A bare "Rate" next to a "Valuation" / "Value" column with no cost column is the market rate
+    // (Upstox, Mehta and most DP holding statements), not your buy price.
+    if (used.avg !== undefined && /^(rate|price)$/.test(normHeader(header[used.avg])) && used.value !== undefined && used.invested === undefined) {
+      if (used.ltp === undefined) { map[used.avg] = 'ltp'; } else map[used.avg] = '';
+    }
     return map;
+  }
+  // "AADHAR HOUSING-EQ" / "CDSL EQUITY" -> "AADHAR HOUSING" / "CDSL"
+  function cleanSecName(n) { return String(n || '').replace(/\s*-\s*(EQ|BE|RE|BZ|SM|ST|E1|N\d)(?![A-Za-z]).*$/i, '').replace(/\s*[-–]\s*(EQ|BE|BZ|SM|ST|EQUITY)\s*$/i, '').replace(/\s+(EQUITY|EQ|SHARES?|LTD\.?|LIMITED)\s*$/i, '').replace(/\s+/g, ' ').trim(); }
+  // Account details printed above the table: holder name, PAN, client code, DP / BO ID, statement date
+  function sheetMeta(rows, headerIdx) {
+    var m = {}, lim = headerIdx >= 0 ? headerIdx : Math.min(rows.length, 30);
+    for (var i = 0; i < lim; i++) {
+      var r = (rows[i] || []).map(function (c) { return String(c === null || c === undefined ? '' : c).trim(); });
+      for (var j = 0; j < r.length; j++) {
+        var k = r[j].toLowerCase().replace(/[:.]+$/, '').trim(), v = '';
+        var inl = r[j].match(/^([A-Za-z /.]{2,30})\s*[:\-]\s*(.+)$/);
+        if (inl) { k = inl[1].toLowerCase().trim(); v = inl[2].trim(); }
+        else for (var q = j + 1; q < r.length; q++) if (r[q]) { v = r[q]; break; }
+        if (!v) continue;
+        if (!m.holder && /^(name|client name|account name|holder name|first holder|name of (the )?holder|investor name|customer name|account holder)$/.test(k)) m.holder = v;
+        else if (!m.pan && /^(pan|pan no|pan number|first holder pan)$/.test(k) && /^[A-Z]{5}\d{4}[A-Z]$/i.test(v)) m.pan = v.toUpperCase();
+        else if (!m.clientId && /^(ucc|client id|client code|clientid|client no|user id|account no|trading code)$/.test(k)) m.clientId = v;
+        else if (!m.boid && /^(boid|bo id|dp id|demat no|demat account|dp client id|beneficiary id)$/.test(k)) m.boid = v;
+        else if (!m.asOn && /(report date|as on|statement date|holding date|date till)/.test(k)) m.asOn = v;
+      }
+    }
+    return m;
+  }
+  function textMeta(text) {
+    var t = String(text || '').slice(0, 8000), m = {};
+    var pan = t.match(/\bPAN\s*(no\.?|number)?\s*[:\-]?\s*([A-Z]{5}\d{4}[A-Z])\b/i) || t.match(/\b([A-Z]{5}\d{4}[A-Z])\b/); if (pan) m.pan = (pan[2] || pan[1]).toUpperCase();
+    var nm = t.match(/(?:client\s*name|account\s*name|name\s*of\s*(?:the\s*)?holder|first\s*holder|investor\s*name|\bname)\s*[:\-]\s*([A-Za-z][A-Za-z .]{2,50})/i); if (nm) m.holder = nm[1].trim();
+    var ci = t.match(/(?:ucc|client\s*(?:id|code))\s*[:\-]?\s*([A-Z0-9]{4,16})/i); if (ci) m.clientId = ci[1];
+    var bo = t.match(/(?:bo\s*id|boid|dp\s*id|client\s*id)\s*[:\-]?\s*(\d{8,16}|IN\d{6}\s*\d{8})/i); if (bo) m.boid = bo[1];
+    var dt = t.match(/(?:as\s*on|report\s*(?:generated\s*)?date(?:\s*till)?|statement\s*date|holding\s*as\s*of)\s*[:\-]?\s*(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})/i); if (dt) m.asOn = dt[1];
+    if (!m.holder || !m.clientId) {
+      var ls = t.split(/\r?\n/).map(function (x) { return x.trim(); }).filter(Boolean).slice(0, 12);
+      for (var i = 0; i < ls.length - 1; i++) {
+        if (/^[A-Z][A-Z .]{3,40}$/.test(ls[i]) && /^[A-Z]{1,3}\d{3,8}$/.test(ls[i + 1].split(/\s+/)[0])) {
+          if (!m.holder) m.holder = ls[i]; if (!m.clientId) m.clientId = ls[i + 1].split(/\s+/)[0]; break;
+        }
+      }
+      if (!m.clientId) { var cc = t.match(/^\s*([A-Z]{1,3}\d{4,8})\s+\S+@\S+/m); if (cc) m.clientId = cc[1]; }
+    }
+    return m;
   }
 
   var ISIN_RE = /\b(IN[EF][A-Z0-9]{8}\d)\b/;
@@ -597,6 +645,8 @@
         position: (/short|sell/i.test(String(r.position || '')) || qty < 0) ? 'short' : 'long',
         memberName: r.member ? String(r.member).trim() : ''
       };
+      if (d.symbol && (/\s/.test(d.symbol) || d.symbol.length > 20)) { if (!d.name) d.name = cleanSecName(r.symbol); d.symbol = ''; }
+      if (d.name) d.name = cleanSecName(d.name) || d.name;
       if (!d.symbol && d.name && /^[A-Z0-9&\-]{2,20}$/.test(d.name.trim())) d.symbol = d.name.trim();
       d.type = guessType(d);
       if (isNaN(val)) val = null;
@@ -616,7 +666,36 @@
   var STOP = { 'TOTAL': 1, 'QTY': 1, 'NSE': 1, 'BSE': 1, 'EQ': 1, 'INR': 1, 'RS': 1, 'AVG': 1, 'BUY': 1, 'SELL': 1, 'LTP': 1, 'CMP': 1, 'NAV': 1, 'DATE': 1, 'PAGE': 1, 'LONG': 1, 'SHORT': 1, 'SHARES': 1, 'UNITS': 1, 'PRICE': 1, 'VALUE': 1, 'NIL': 1 };
 
   // Heuristic parser for pasted text / PDF text lines.
+  // Mehta Equities style "Holding Reports (Equity & Bond)": Scrip | Free Qty | Pledge Qty | AVG Price | Buy Value | CMP | Current Value | P&L | Net Change%
+  function parseHoldingReport(text) {
+    var lines = String(text).split(/\r?\n/), out = [], on = false, seen = {};
+    lines.forEach(function (raw) {
+      var line = raw.replace(/\u00a0/g, ' ').trim();
+      if (!line) return;
+      if (/free\s*qty/i.test(line) && /pledge\s*qty/i.test(line) && /(avg|cmp|current\s*value)/i.test(line)) { on = true; return; }
+      if (!on) return;
+      if (/^total\b/i.test(line) || /corporate action/i.test(line)) { on = false; return; }
+      var nums = (line.match(/-?[\d,]*\.\d+|-?\d[\d,]*(?=\s|$)/g) || []).map(function (x) { return num(x); }).filter(function (n) { return !isNaN(n); });
+      if (nums.length < 8) return;
+      var t = nums.slice(-8), free = t[0], pledge = t[1], avg = t[2], buyVal = t[3], cmp = t[4], cur = t[5];
+      var qty = free + pledge;
+      var firstNum = line.search(/\s-?[\d,]*\.\d+\s/);
+      var label = (firstNum > 0 ? line.slice(0, firstNum) : line).replace(/\s+/g, ' ').trim();
+      if (!label || !/[A-Za-z]/.test(label) || qty <= 0) return;
+      var isin = (line.match(ISIN_RE) || [])[1] || '';
+      var key = (isin || label).toUpperCase(); if (seen[key]) return; seen[key] = 1;
+      var name = cleanSecName ? cleanSecName(label) : label;
+      var d = { symbol: '', name: name, isin: isin, qty: qty, avgPrice: avg || (buyVal && qty ? buyVal / qty : 0), invested: buyVal || avg * qty,
+        ltp: cmp || null, value: cur || null, exchange: 'NSE', date: '', position: 'long', memberName: '', pledged: pledge || 0 };
+      d.type = guessType(d);
+      out.push(d);
+    });
+    return out;
+  }
+
   function parsePlainText(text) {
+    var hr = parseHoldingReport(text);
+    if (hr.length) return hr;
     var lines = String(text).split(/\r?\n/);
     // If it looks like a delimited table with a header, use the table parser first.
     var delim = detectDelimiter(text);
@@ -684,7 +763,11 @@
     var rows = [];
     items.forEach(function (it) {
       if (!it.str || !it.str.trim()) return;
-      var x = it.transform[4], y = it.transform[5];
+      var t = it.transform, x = t[4], y = t[5];
+      // rotated pages (text drawn sideways, e.g. Mehta Equities landscape reports): swap axes
+      if (Math.abs(t[0]) < 0.01 && Math.abs(t[1]) > 0.01) {
+        if (t[1] > 0) { x = t[5]; y = -t[4]; } else { x = -t[5]; y = t[4]; }
+      }
       var r = null;
       for (var i = 0; i < rows.length; i++) if (Math.abs(rows[i].y - y) < 3) { r = rows[i]; break; }
       if (!r) { r = { y: y, parts: [] }; rows.push(r); }
@@ -733,9 +816,10 @@
     ['Zerodha', /zerodha|\bkite\b|\bconsole\b/i, 'demat'],
     ['Groww', /groww/i, 'demat'],
     ['Upstox', /upstox|rksv/i, 'demat'],
-    ['ICICI Direct', /icici\s*(direct|securities|sec)|icicidirect/i, 'demat'],
+    ['ICICI Direct', /icici\s*(direct|securities|sec|bank)|icicidirect/i, 'demat'],
     ['HDFC Securities', /hdfc\s*sec(urities)?|hdfcsec/i, 'demat'],
-    ['Kotak Securities', /kotak\s*(sec(urities)?|neo)/i, 'demat'],
+    ['Kotak Securities', /kotak\s*(sec(urities)?|neo|bank|mahindra)/i, 'demat'],
+    ['Mehta Equities', /mehta\s*equit|mehtagroup|mehta\s*group/i, 'demat'],
     ['Motilal Oswal', /motilal/i, 'demat'],
     ['Sharekhan', /sharekhan/i, 'demat'],
     ['5paisa', /5\s*paisa/i, 'demat'],
@@ -747,6 +831,7 @@
     ['Axis Direct', /axis\s*direct|axis\s*sec/i, 'demat'],
     ['SBI Securities', /sbi\s*(cap|sec)/i, 'demat'],
     ['Nuvama', /nuvama|edelweiss/i, 'demat'],
+    ['IFA Planet', /ifa\s*planet|ifaplanet/i, 'mf'],
     ['CAMS', /\bcams\b|computer age management/i, 'mf'],
     ['KFintech', /kfin|karvy/i, 'mf'],
     ['CDSL CAS', /\bcdsl\b/i, 'demat'],
@@ -754,13 +839,20 @@
     ['MF Central', /mf\s*central|mfcentral/i, 'mf'],
     ['Coin (Zerodha)', /\bcoin\b/i, 'mf']
   ];
-  function brokerLabels() { return BROKERS.map(function (b) { return b[0]; }); }
+  // brokers / banks the user adds themselves (Settings > Brokers & banks): [{name, kind}]
+  var CUSTOM = [];
+  function setCustomBrokers(list) { CUSTOM = (list || []).filter(function (b) { return b && b.name; }); }
+  function customRe(n) { return new RegExp(String(n).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s*'), 'i'); }
+  function brokerLabels() { return BROKERS.map(function (b) { return b[0]; }).concat(CUSTOM.map(function (c) { return c.name; })).filter(function (v, i, a) { return a.indexOf(v) === i; }); }
+  function brokerKind(label) { var b = BROKERS.filter(function (x) { return x[0] === label; })[0]; if (b) return b[2]; var c = CUSTOM.filter(function (x) { return x.name === label; })[0]; return c ? (c.kind || 'demat') : ''; }
   // Which broker / RTA a statement comes from: file name first, then the first part of its text
   function detectSource(fileName, text) {
     var fn = String(fileName || '').replace(/[_\-.]+/g, ' ');
     var i;
     for (i = 0; i < BROKERS.length; i++) if (BROKERS[i][1].test(fn)) return BROKERS[i][0];
+    for (i = 0; i < CUSTOM.length; i++) if (customRe(CUSTOM[i].name).test(fn)) return CUSTOM[i].name;
     var t = String(text || '').slice(0, 6000);
+    for (i = 0; i < CUSTOM.length; i++) if (customRe(CUSTOM[i].name).test(t)) return CUSTOM[i].name;
     if (/consolidated account statement/i.test(t)) {
       if (/\bcdsl\b/i.test(t)) return 'CDSL CAS';
       if (/\bnsdl\b/i.test(t)) return 'NSDL CAS';
@@ -771,7 +863,7 @@
     return '';
   }
   function normKey(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); }
-  var FOLDER_WORDS = /\b(angel\s*one|angelone|angel|zerodha|kite|groww|upstox|icici(\s*direct)?|hdfc(\s*sec(urities)?)?|kotak(\s*sec(urities)?)?|motilal(\s*oswal)?|sharekhan|5\s*paisa|dhan|paytm(\s*money)?|iifl|fyers|alice\s*blue|axis(\s*direct)?|sbi(\s*sec)?|nuvama|edelweiss|cams|kfin(tech)?|karvy|cdsl|nsdl|cas|mutual\s*funds?|mf|fds?|fixed\s*deposits?|demat|account|a\/c|portfolio|stocks?|shares?|equity|ppf|epf|nps|gold|bonds?|trading|holdings?)\b/gi;
+  var FOLDER_WORDS = /\b(angel\s*one|angelone|angel|zerodha|kite|groww|upstox|icici(\s*direct)?|hdfc(\s*sec(urities)?)?|kotak(\s*sec(urities)?)?|motilal(\s*oswal)?|sharekhan|5\s*paisa|dhan|paytm(\s*money)?|iifl|fyers|alice\s*blue|axis(\s*direct)?|sbi(\s*sec)?|nuvama|edelweiss|mehta(\s*equities)?|ifa\s*planet|cams|kfin(tech)?|karvy|cdsl|nsdl|cas|mutual\s*funds?|mf|fds?|fixed\s*deposits?|demat|account|a\/c|portfolio|stocks?|shares?|equity|ppf|epf|nps|gold|bonds?|trading|holdings?)\b/gi;
   // "Rajiv Dugar - Angel One" -> "Rajiv Dugar"; returns '' when nothing personal is left
   function personNameGuess(folderName) {
     var s = String(folderName || '').replace(FOLDER_WORDS, ' ').replace(/[-_|·:()\[\]\/,]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -965,7 +1057,7 @@
     tableToDrafts: tableToDrafts, tableAuto: tableAuto, parsePlainText: parsePlainText, pdfItemsToLines: pdfItemsToLines,
     cleanSymbol: cleanSymbol, guessType: guessType, FIELD_ALIASES: FIELD_ALIASES,
     uid: uid, emptyState: emptyState, validateBackup: validateBackup, migrate: migrate, STATE_VERSION: STATE_VERSION,
-    detectSource: detectSource, brokerLabels: brokerLabels, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
+    detectSource: detectSource, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
     ENTITIES: ENTITIES, entityGuess: entityGuess, personKey: personKey, holdingKey: holdingKey, mergeDrafts: mergeDrafts, snapshotDiff: snapshotDiff,
     parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, parseIstStamp: parseIstStamp
   };

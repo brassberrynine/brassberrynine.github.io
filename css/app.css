@@ -640,3 +640,10 @@ html[data-theme="emerald"] .hero, html[data-theme="dracula"] .hero, html[data-th
 .prof-card .pc-actions { display: flex !important; flex-wrap: wrap; grid-template-columns: none; }
 .prof-card .pc-actions .btn { flex: 1 1 auto; white-space: nowrap; }
 .prof-card .kvs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.br-tbl td, .br-tbl th { white-space: nowrap; font-size: 12.5px; padding: 7px 8px; }
+.br-tbl tr.br-tile { display: table-row; padding: 0; border: 0; border-radius: 0; cursor: pointer; }
+.br-tbl tr.br-tile td { border-bottom: 1px solid var(--line); }
+.br-tbl b { font-size: inherit; }
+.br-tbl .br-tot td { border-top: 2px solid var(--line); }
+.tbl-wrap.br-wrap { overflow-x: auto !important; -webkit-overflow-scrolling: touch; }
+.br-tbl td, .br-tbl th { padding: 7px 6px; }
