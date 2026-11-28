@@ -1,10 +1,10 @@
 {
-  "version": "2.1.0",
+  "version": "2.2.0",
   "notes": [
-    "13 themes: Ocean, Forest, Sunset, Rose, Lavender, Sand, AMOLED black, Midnight blue, Emerald night, Dracula, Mocha plus Light / Dark / System",
-    "Back button: goes back to the previous screen and exits only from Home (option in Settings › Appearance)",
-    "Tap Advances / declines on the dashboard to see which stocks are up and down, as a heatmap or colour list",
-    "Tap Dividends to see dividend earned by each share",
-    "Update button: Menu › Check for updates"
+    "Profiles screen in the menu: name, date of birth, PAN, Aadhaar, bank accounts for each person, with Scan PAN / Aadhaar",
+    "Scan FD receipts (PDF or photo): details are filled in automatically and the receipt is saved in Documents › FD receipts",
+    "FD maturity reminders: dashboard alerts, phone notifications and calendar export",
+    "Documents screen: all receipts and ID proofs in folders",
+    "Analysis in the menu: sector-wise, industry, concentration, asset mix, FD ladder, income and tax view"
   ]
 }

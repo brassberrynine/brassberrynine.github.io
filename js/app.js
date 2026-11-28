@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '2.1.0';
+  var APP_VERSION = '2.2.0';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
   var WEB = !(Bridge && Bridge.httpGet) && !!window.WebNet;
@@ -371,11 +371,11 @@
   var CLASS_ICON = { stock: '📈', mf: '🧺', fd: '🏦', ppf: '🛡️', epf: '🏢', nps: '👴', gold: '🪙', bond: '📜', realestate: '🏠', crypto: '₿', other: '💼' };
 
   function updateHeader() {
-    var titles = { dashboard: 'Dashboard', holdings: 'Holdings', reports: 'Reports', news: 'News', import: 'Import', settings: 'Settings', family: 'Family' };
+    var titles = { dashboard: 'Dashboard', holdings: 'Holdings', reports: 'Reports', news: 'News', import: 'Import', settings: 'Settings', family: 'Family', analysis: 'Analysis', profiles: 'Profiles', docs: 'Documents' };
     $('#tbTitle').textContent = titles[tab] || 'Dugar Portfolio';
     document.title = (titles[tab] && tab !== 'dashboard' ? titles[tab] + ' · ' : '') + 'Dugar Portfolio';
     $('#memberChipLabel').textContent = (personFilter ? '👤 ' : (memberFilter ? '📁 ' : '')) + scopeName();
-    $('#memberChip').style.display = (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'news') ? '' : 'none';
+    $('#memberChip').style.display = (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'news' || tab === 'analysis') ? '' : 'none';
     var open = C.isMarketOpen();
     var ms = $('#mktStatus'); ms.textContent = open ? '● Market open' : 'Market closed'; ms.classList.toggle('open', open);
   }
@@ -390,6 +390,9 @@
     else if (tab === 'news') renderNews(main);
     else if (tab === 'import') renderImport(main);
     else if (tab === 'family') renderFamily(main);
+    else if (tab === 'analysis') renderAnalysis(main);
+    else if (tab === 'profiles') renderProfiles(main);
+    else if (tab === 'docs') renderDocs(main);
     else renderSettings(main);
     if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
     var top = sheetStack[sheetStack.length - 1];
@@ -552,6 +555,7 @@
     h += '<div><small>Total P&amp;L</small><b>' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div>';
     h += '<div><small>Today</small><b>' + sgn(t.dayChange, C.fmtShort) + '</b><small>' + C.fmtPct(t.dayChangePct) + '</small></div></div>';
     h += '<div class="hero-status">' + priceStatusHtml(t) + '</div></div>';
+    h += reminderCardHtml();
 
     if (!S.holdings.length) {
       h += '<div class="card empty span2"><div class="em">👋</div><b>Welcome to Dugar Portfolio</b><p>Set up persons and their folders (Angel One, Zerodha, MF, FD…) in Family, then import statements or add holdings manually.</p>';
@@ -637,6 +641,7 @@
     $$('[data-sym]', el).forEach(function (n) { if (!n.classList.contains('tm-cell')) n.onclick = function () { openStockBySym(n.getAttribute('data-sym')); }; });
     $$('[data-act="unpriced"]', el).forEach(function (n) { n.onclick = showUnpriced; });
     $$('[data-act="reports"]', el).forEach(function (n) { n.onclick = function () { setTab('reports'); }; });
+    $$('[data-act="remset"]', el).forEach(function (n) { n.onclick = openReminderSettings; });
     $$('[data-kpi]', el).forEach(function (n) {
       var go = function () {
         var k = n.getAttribute('data-kpi');
@@ -1299,7 +1304,7 @@
   function canGoBack() {
     if (sheetStack.length || document.body.classList.contains('drawer-open')) return true;
     var m = backMode(); if (m === 'exit') return false;
-    if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports')) return true;
+    if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'analysis')) return true;
     if (tab !== 'dashboard') return true;
     return m === 'confirm';
   }
@@ -1307,7 +1312,7 @@
     if (sheetStack.length) { closeTop(); return true; }
     if (document.body.classList.contains('drawer-open')) { closeDrawer(); return true; }
     if (backMode() === 'exit') return false;
-    if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports')) { setScope('', ''); return true; }
+    if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'analysis')) { setScope('', ''); return true; }
     if (tab !== 'dashboard') {
       var prev = tabHist.pop(); while (prev && prev === tab) prev = tabHist.pop();
       setTab(prev || 'dashboard', true); return true;
@@ -1330,7 +1335,7 @@
     window.addEventListener('popstate', function () {
       if (ignorePop) { ignorePop--; return; }
       backGuard = false;
-      var atHome = !sheetStack.length && !document.body.classList.contains('drawer-open') && !(isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports')) && tab === 'dashboard';
+      var atHome = !sheetStack.length && !document.body.classList.contains('drawer-open') && !(isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'analysis')) && tab === 'dashboard';
       if (backMode() === 'confirm' && atHome) {
         exitArmedUntil = Date.now() + 2200; toast('Press back again to exit');
         setTimeout(syncBackGuard, 2300); return;
@@ -1808,11 +1813,15 @@
         x += '<div class="grid2">' + fld('Amount invested (₹)', inp('f_inv', h.invested, 'number', 'inputmode="decimal" step="any"')) + fld('Start date', inp('f_date', h.buyDate, 'date')) + '</div>';
         x += '<div class="preview-box" id="f_prev"></div><br>';
       } else if (type === 'fd') {
+        x += fdScanHtml(h);
         x += fld('Bank / institution', inp('f_bank', h.bank, 'text', 'placeholder="SBI, HDFC Bank, Post Office…"'));
         x += '<div class="grid2">' + fld('Principal (₹)', inp('f_p', h.principal, 'number', 'inputmode="decimal" step="any"')) + fld('Interest rate (% p.a.)', inp('f_rate', h.rate, 'number', 'inputmode="decimal" step="any"')) + '</div>';
         x += '<div class="grid2">' + fld('Start date', inp('f_start', h.startDate || C.isoDate(new Date()), 'date')) + fld('Compounding', '<select id="f_comp">' + [['quarterly', 'Quarterly'], ['monthly', 'Monthly'], ['half-yearly', 'Half-yearly'], ['yearly', 'Yearly'], ['simple', 'Simple interest']].map(function (o) { return '<option value="' + o[0] + '"' + ((h.compounding || 'quarterly') === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>') + '</div>';
         x += '<div class="grid2">' + fld('Tenure (months)', inp('f_tm', h.tenureMonths, 'number', 'inputmode="numeric"')) + fld('+ days', inp('f_td', h.tenureDays, 'number', 'inputmode="numeric"')) + '</div>';
-        x += fld('FD number / notes', inp('f_notes', h.notes));
+        x += '<div class="grid2">' + fld('Maturity date (fills tenure)', inp('f_mdate', h.startDate ? (function () { var md = C.fdValue(h).maturityDate; return md ? isoDay(md) : ''; })() : '', 'date')) + fld('Maturity amount on receipt (₹)', inp('f_mamt', h.maturityAmount, 'number', 'inputmode="decimal" step="any" placeholder="optional"')) + '</div>';
+        x += '<div class="grid2">' + fld('FD / receipt number', inp('f_fdno', h.fdNo, 'text', 'autocapitalize="characters"')) + fld('Notes', inp('f_notes', h.notes)) + '</div>';
+        x += '<div class="row between toggle-row"><div><b>Maturity reminder</b><div class="hint">Dashboard alert' + ' and notification before it matures</div></div><label class="switch"><input type="checkbox" id="f_rem"' + (h.remind !== false ? ' checked' : '') + '><span></span></label></div>';
+        if (!isNew) x += '<div class="row"><button type="button" class="btn ghost sm grow" id="fd_gcal">📅 Google Calendar</button><button type="button" class="btn ghost sm grow" id="fd_ics">📅 Calendar file (.ics)</button></div>';
         x += '<div class="preview-box" id="f_prev"></div><br>';
       } else {
         x += fld('Type', '<select id="f_sub">' + OTHER_TYPES.map(function (o) { return '<option value="' + o[0] + '"' + (h.subtype === o[0] ? ' selected' : '') + '>' + o[1] + '</option>'; }).join('') + '</select>');
@@ -1827,6 +1836,8 @@
       body.innerHTML = x;
       var g = function (id) { var e = $('#' + id, body); return e ? e.value.trim() : ''; };
       var pos = h.position || 'long';
+      var scanSt = { files: [] };
+      if (type === 'fd') bindFdScan(body, h, scanSt);
 
       function preview() {
         var p = $('#f_prev', body); if (!p) return;
@@ -1883,7 +1894,7 @@
           h.schemeCode = g('f_code'); h.name = g('f_name'); h.units = +g('f_units'); h.invested = +g('f_inv'); h.buyDate = g('f_date');
           if (!h.schemeCode || !(h.units > 0)) return toast('Scheme and units are required');
         } else if (type === 'fd') {
-          h.bank = g('f_bank'); h.principal = +g('f_p'); h.rate = +g('f_rate'); h.startDate = g('f_start'); h.tenureMonths = +g('f_tm') || 0; h.tenureDays = +g('f_td') || 0; h.compounding = g('f_comp'); h.notes = g('f_notes');
+          h.bank = g('f_bank'); h.principal = +g('f_p'); h.rate = +g('f_rate'); h.startDate = g('f_start'); h.tenureMonths = +g('f_tm') || 0; h.tenureDays = +g('f_td') || 0; h.compounding = g('f_comp'); h.notes = g('f_notes'); h.fdNo = g('f_fdno'); h.maturityAmount = +g('f_mamt') || ''; h.remind = $('#f_rem', body).checked;
           if (!(h.principal > 0) || !(h.tenureMonths || h.tenureDays)) return toast('Principal and tenure are required');
         } else {
           h.subtype = g('f_sub'); h.name = g('f_name'); h.invested = +g('f_inv') || 0; h.currentValue = g('f_cur') === '' ? '' : +g('f_cur'); h.date = g('f_date'); h.qty = g('f_qty') === '' ? '' : +g('f_qty'); h.notes = g('f_notes');
@@ -1896,6 +1907,7 @@
         toast(isNew ? 'Added' : 'Saved');
         render(true);
         if (type === 'stock' || type === 'mf') refreshAll();
+        if (type === 'fd') saveFdDocs(h, scanSt.files).then(function () { notifyDueFds(); });
       };
       if ($('#f_del', body)) $('#f_del', body).onclick = function () { deleteHolding(h); };
     }, '', { size: 'form' });
@@ -2246,6 +2258,7 @@
       ['prices', '⚡', 'Live prices & data sources', S.settings.liveExchange ? 'NSE / BSE first, Yahoo fallback' : 'Yahoo only (~15 min delayed)'],
       ['security', '🔒', 'Security & app PIN', S.settings.pin ? 'PIN on · required for profiles' : 'No PIN set'],
       ['appearance', '🎨', 'Appearance & behaviour', themeInfo(S.settings.theme)[1] + ' theme · back: ' + ({ smart: 'exit from Home only', confirm: 'press twice on Home', exit: 'always exit' })[backMode()] + (S.settings.autoRefresh ? ' · auto-refresh on' : '')],
+      ['reminders', '⏰', 'FD maturity reminders', remCfg().on ? remCfg().days.map(function (d) { return d ? d + ' d' : 'same day'; }).join(', ') + ' before' + (remCfg().notify ? ' · notifications on' : '') : 'Off'],
       ['update', '🔄', 'Check for updates', updateInfo ? 'Version ' + updateInfo.version + ' available · tap to update' : 'Installed ' + APP_VERSION],
       ['backup', '💾', 'Backup & restore', 'JSON backup incl. profiles; documents optional'],
       ['install', '⬇', 'Install app', isStandalone() ? 'Installed' : 'Phone home screen or PC app'],
@@ -2266,6 +2279,7 @@
         else if (k === 'appearance') openAppearance();
         else if (k === 'backup') openBackup();
         else if (k === 'install') doInstall();
+        else if (k === 'reminders') openReminderSettings();
         else if (k === 'update') { if (updateInfo) openUpdateSheet(); else checkForUpdate(true); }
         else openAbout();
       };
@@ -2970,6 +2984,566 @@
     });
   }
 
+
+  // =====================================================================
+  // v2.2: scanner (PDF text / OCR), FD receipts, maturity reminders,
+  //       Profiles & Documents screens, Analysis (sector-wise etc.)
+  // =====================================================================
+  var DAYMS = 86400000;
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function isoDay(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function compactDay(d) { return d.getFullYear() + pad2(d.getMonth() + 1) + pad2(d.getDate()); }
+  function downloadBlob(blob, name) {
+    var url = URL.createObjectURL(blob), a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click();
+    setTimeout(function () { a.remove(); URL.revokeObjectURL(url); }, 4000);
+  }
+
+  // ---------------- scanner ----------------
+  // OCR engine (tesseract.js) is bundled in lib/ocr and loaded only when you scan; cached for offline use after the first scan
+  var OCR_DIR = 'lib/ocr/', ocrLoad = null, ocrWorker = null, ocrProg = null;
+  function loadTesseract() {
+    if (window.Tesseract) return Promise.resolve(window.Tesseract);
+    if (ocrLoad) return ocrLoad;
+    ocrLoad = new Promise(function (res, rej) {
+      var s = document.createElement('script'); s.src = OCR_DIR + 'tesseract.min.js'; s.async = true;
+      s.onload = function () { window.Tesseract ? res(window.Tesseract) : rej(new Error('Scanner failed to start')); };
+      s.onerror = function () { ocrLoad = null; rej(new Error('Could not load the scanner')); };
+      document.head.appendChild(s);
+    });
+    return ocrLoad;
+  }
+  function getOcrWorker() {
+    if (ocrWorker) return ocrWorker;
+    ocrWorker = loadTesseract().then(function (T) {
+      var base = new URL(OCR_DIR, location.href).href;
+      return T.createWorker('eng', 1, {
+        workerPath: base + 'worker.min.js', corePath: base, langPath: base.replace(/\/$/, ''), gzip: true,
+        logger: function (m) { if (ocrProg && m.status === 'recognizing text') ocrProg(Math.round(m.progress * 100)); }
+      });
+    });
+    ocrWorker.catch(function () { ocrWorker = null; });
+    return ocrWorker;
+  }
+  // shrink big phone photos before OCR (faster, same accuracy)
+  function imageToCanvas(file, maxW) {
+    return new Promise(function (res, rej) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var sc = Math.min(1, (maxW || 2200) / Math.max(img.width, img.height));
+        var c = document.createElement('canvas'); c.width = Math.round(img.width * sc); c.height = Math.round(img.height * sc);
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); rej(new Error('Could not open the image')); };
+      img.src = url;
+    });
+  }
+  function ocrCanvas(c, onProg) {
+    return getOcrWorker().then(function (w) { ocrProg = onProg; return w.recognize(c); }).then(function (r) { ocrProg = null; return (r && r.data && r.data.text) || ''; });
+  }
+  function pdfToCanvases(file, maxPages) {
+    var lib = window.pdfjsLib; if (!lib) return Promise.reject(new Error('PDF reader not loaded'));
+    lib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js';
+    return readAsArrayBuffer(file).then(function (buf) {
+      var task = lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false });
+      task.onPassword = function (cb) { var pw = window.prompt('This PDF is password-protected. Enter the password:'); if (pw === null) { task.destroy(); return; } cb(pw); };
+      return task.promise;
+    }).then(function (pdf) {
+      var out = [], n = Math.min(pdf.numPages, maxPages || 3), ch = Promise.resolve();
+      for (var i = 1; i <= n; i++) (function (k) {
+        ch = ch.then(function () { return pdf.getPage(k); }).then(function (pg) {
+          var vp = pg.getViewport({ scale: 2 }), c = document.createElement('canvas'); c.width = vp.width; c.height = vp.height;
+          return pg.render({ canvasContext: c.getContext('2d'), viewport: vp }).promise.then(function () { out.push(c); });
+        });
+      })(i);
+      return ch.then(function () { return out; });
+    });
+  }
+  // text of a PDF (text layer, or OCR when it is a scanned PDF) or of a photo (OCR)
+  function fileToText(file, onStatus) {
+    onStatus = onStatus || function () { };
+    var isPdf = /pdf/i.test(file.type) || /\.pdf$/i.test(file.name || '');
+    if (isPdf) {
+      onStatus('Reading PDF…');
+      return readPdf(file).then(function (lines) {
+        var t = (lines || []).join('\n');
+        if (t.replace(/\s/g, '').length >= 40) return t;
+        onStatus('Scanned PDF · starting scanner…');
+        return pdfToCanvases(file, 3).then(function (cs) {
+          var all = '', ch = Promise.resolve();
+          cs.forEach(function (c, i) { ch = ch.then(function () { return ocrCanvas(c, function (p) { onStatus('Scanning page ' + (i + 1) + ' / ' + cs.length + ' · ' + p + '%'); }); }).then(function (tx) { all += tx + '\n'; }); });
+          return ch.then(function () { return all; });
+        });
+      });
+    }
+    onStatus('Starting scanner…');
+    return imageToCanvas(file).then(function (c) { return ocrCanvas(c, function (p) { onStatus('Scanning photo · ' + p + '%'); }); });
+  }
+
+  // ---------------- FD receipt parsing ----------------
+  var MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, sept: 8, oct: 9, nov: 10, dec: 11 };
+  var DATE_RE = /(\d{1,2})[\/\-. ](\d{1,2}|jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*[\/\-., ]+(\d{4}|\d{2})\b|\b(\d{4})-(\d{2})-(\d{2})\b/ig;
+  function mkDate(d, m, y) {
+    y = +y; if (y < 100) y += 2000;
+    var mm = isNaN(+m) ? MONTHS[String(m).toLowerCase().slice(0, 4)] : (+m - 1);
+    if (mm === undefined) mm = MONTHS[String(m).toLowerCase().slice(0, 3)];
+    if (mm === undefined || mm < 0 || mm > 11 || +d < 1 || +d > 31 || y < 1990 || y > 2100) return null;
+    return new Date(y, mm, +d);
+  }
+  function allDates(s) {
+    var out = [], m; DATE_RE.lastIndex = 0;
+    while ((m = DATE_RE.exec(s))) { var d = m[4] ? mkDate(m[6], m[5], m[4]) : mkDate(m[1], m[2], m[3]); if (d) out.push({ d: d, i: m.index }); }
+    return out;
+  }
+  function dateAfter(s, labelRe) {
+    var m = labelRe.exec(s); if (!m) return null;
+    var tail = s.slice(m.index + m[0].length, m.index + m[0].length + 40);
+    var ds = allDates(tail); return ds.length ? ds[0].d : null;
+  }
+  function amountAfter(s, labelRe) {
+    var m = labelRe.exec(s); if (!m) return NaN;
+    var tail = s.slice(m.index + m[0].length, m.index + m[0].length + 45);
+    var a = tail.match(/(?:rs\.?|inr|₹|`)?\s*([\d,]{3,}(?:\.\d{1,2})?)/i);
+    return a ? parseFloat(a[1].replace(/,/g, '')) : NaN;
+  }
+  var BANKS = ['State Bank of India', 'SBI', 'HDFC Bank', 'ICICI Bank', 'Axis Bank', 'Kotak Mahindra Bank', 'Punjab National Bank', 'PNB', 'Bank of Baroda', 'Canara Bank', 'Union Bank of India', 'Bank of India', 'IndusInd Bank', 'Yes Bank', 'IDFC First Bank', 'IDBI Bank', 'Federal Bank', 'Indian Bank', 'Indian Overseas Bank', 'Central Bank of India', 'UCO Bank', 'Bank of Maharashtra', 'Punjab & Sind Bank', 'AU Small Finance Bank', 'Equitas Small Finance Bank', 'Ujjivan Small Finance Bank', 'Suryoday Small Finance Bank', 'Utkarsh Small Finance Bank', 'Jana Small Finance Bank', 'RBL Bank', 'Bandhan Bank', 'DCB Bank', 'Karur Vysya Bank', 'South Indian Bank', 'City Union Bank', 'Karnataka Bank', 'Tamilnad Mercantile Bank', 'Saraswat Bank', 'Cosmos Bank', 'TJSB', 'SVC Bank', 'Kalupur Commercial Co-operative Bank', 'Ahmedabad Mercantile Co-operative Bank', 'Nutan Nagarik Sahakari Bank', 'Ahmedabad District Co-operative Bank', 'Gujarat State Co-operative Bank', 'Post Office', 'India Post', 'Bajaj Finance', 'Shriram Finance', 'Mahindra Finance', 'LIC Housing Finance', 'PNB Housing Finance', 'Sundaram Finance', 'ICICI Home Finance', 'HDFC Ltd'];
+  function parseFdText(raw) {
+    var s = String(raw || '').replace(/\r/g, '').replace(/[ \t]+/g, ' ');
+    var flat = s.replace(/\n/g, ' ');
+    var r = { raw: s };
+    var low = flat.toLowerCase();
+    for (var i = 0; i < BANKS.length; i++) { var b = BANKS[i]; var re = new RegExp('\\b' + b.replace(/[.*+?^${}()|[\]\\&]/g, function (c) { return c === '&' ? '(?:&|and)' : '\\' + c; }) + '\\b', 'i'); if (re.test(flat)) { r.bank = b === 'SBI' ? 'State Bank of India' : (b === 'PNB' ? 'Punjab National Bank' : b); break; } }
+    r.maturityAmount = amountAfter(flat, /(maturity\s*(amount|value|amt)|amount\s*(on|at|payable on)\s*maturity|maturity\s*proceeds)\s*(\(\s*(rs|inr|₹)\.?\s*\))?\s*[:\-]?/i);
+    var noMat = flat.replace(/(maturity\s*(amount|value|amt)|amount\s*(on|at|payable on)\s*maturity)[^\d]{0,25}[\d,]+(\.\d+)?/ig, ' ');
+    r.principal = amountAfter(noMat, /(principal(\s*amount)?|deposit\s*amount|amount\s*of\s*(the\s*)?deposit|deposit\s*amt|amount\s*deposited|investment\s*amount|fd\s*amount|term\s*deposit\s*amount|amount\s*\(?(rs|inr|₹)|\bamount)\s*(\(\s*(rs|inr|₹)\.?\s*\))?\s*[:\-]?/i);
+    var rm = flat.match(/(rate\s*of\s*interest|interest\s*rate|\broi\b|int\.?\s*rate|\brate)\s*(\(\s*%?\s*p\.?\s*a\.?\s*\))?\s*(%|p\.?a\.?)?\s*[:\-]?\s*(\d{1,2}(?:\.\d{1,3})?)\s*%?/i);
+    if (rm && +rm[4] > 0 && +rm[4] < 20) r.rate = +rm[4];
+    else { var pm = flat.match(/(\d{1,2}\.\d{1,3})\s*%/); if (pm && +pm[1] < 20) r.rate = +pm[1]; }
+    r.startDate = dateAfter(flat, /(date\s*of\s*(deposit|issue|opening|investment)|deposit\s*date|start\s*date|value\s*date|opening\s*date|issue\s*date|booking\s*date|effective\s*date|period\s*from|\bfrom\b)/i);
+    r.maturityDate = dateAfter(flat, /(maturity\s*date|date\s*of\s*maturity|due\s*date|matur(es|ing|ity)\s*on|period\s*to|\bto\b)/i);
+    var ds = allDates(flat).map(function (x) { return x.d; }).sort(function (a, b) { return a - b; });
+    if (!r.startDate && ds.length >= 2) r.startDate = ds[0];
+    if (!r.maturityDate && ds.length >= 2) r.maturityDate = ds[ds.length - 1];
+    if (r.startDate && r.maturityDate && r.maturityDate <= r.startDate) { if (ds.length >= 2) { r.startDate = ds[0]; r.maturityDate = ds[ds.length - 1]; } }
+    var tm = flat.match(/(?:period|tenure|term)\s*[:\-]?\s*(?:(\d{1,3})\s*(?:years?|yrs?|y)\b)?\s*(?:(\d{1,3})\s*(?:months?|mths?|m)\b)?\s*(?:(\d{1,4})\s*(?:days?|d)\b)?/i);
+    if (tm && (tm[1] || tm[2] || tm[3])) { r.tenureMonths = (+tm[1] || 0) * 12 + (+tm[2] || 0); r.tenureDays = +tm[3] || 0; }
+    var fm = flat.match(/(fdr?|deposit|term\s*deposit|account|a\/c|receipt|certificate|td)\s*(no|number|num|#)\.?\s*[:\-]?\s*([A-Z0-9][A-Z0-9\-\/]{4,24})/i);
+    if (fm) r.fdNo = fm[3];
+    if (/monthly\s*(compound|interest\s*compound)/i.test(flat)) r.compounding = 'monthly';
+    else if (/half[\s-]*yearly/i.test(flat)) r.compounding = 'half-yearly';
+    else if (/(simple\s*interest|interest\s*pay\s*out|payout|non[\s-]*cumulative)/i.test(flat)) r.compounding = 'simple';
+    else if (/(yearly|annual)\s*compound/i.test(flat)) r.compounding = 'yearly';
+    else if (/quarter/i.test(flat)) r.compounding = 'quarterly';
+    var nm = s.match(/(name\s*of\s*(the\s*)?(depositor|holder|customer|applicant|investor)s?|depositor\s*name|customer\s*name|account\s*holder|first\s*holder|name)\s*[:\-]?\s*([A-Za-z][A-Za-z .]{2,40})/i);
+    if (nm) r.holder = nm[4].trim().replace(/\s{2,}/g, ' ');
+    // tenure from dates
+    if (r.startDate && r.maturityDate) { var t = tenureBetween(r.startDate, r.maturityDate); r.tenureMonths = t.m; r.tenureDays = t.d; }
+    // rate from amounts when the receipt did not show it
+    if (!r.rate && r.principal > 0 && r.maturityAmount > r.principal && r.startDate && r.maturityDate) r.rate = solveRate(r.principal, r.maturityAmount, (r.maturityDate - r.startDate) / (365 * DAYMS), r.compounding || 'quarterly');
+    if (isNaN(r.principal)) delete r.principal; if (isNaN(r.maturityAmount)) delete r.maturityAmount;
+    return r;
+  }
+  function tenureBetween(a, b) {
+    var m = (b.getFullYear() - a.getFullYear()) * 12 + (b.getMonth() - a.getMonth());
+    if (b.getDate() < a.getDate()) m--;
+    var base = new Date(a.getFullYear(), a.getMonth() + m, a.getDate());
+    if (base.getDate() !== a.getDate()) base = new Date(a.getFullYear(), a.getMonth() + m + 1, 0);
+    return { m: Math.max(0, m), d: Math.max(0, Math.round((b - base) / DAYMS)) };
+  }
+  function solveRate(P, M, yrs, comp) {
+    var f = function (r) { return amountAt(P, r, yrs, comp) - M; }, lo = 0.01, hi = 25;
+    for (var i = 0; i < 60; i++) { var mid = (lo + hi) / 2; if (f(mid) > 0) hi = mid; else lo = mid; }
+    return Math.round((lo + hi) / 2 * 100) / 100;
+  }
+  function amountAt(P, ratePct, yrs, comp) {
+    var r = ratePct / 100, n = { monthly: 12, quarterly: 4, 'half-yearly': 2, yearly: 1 }[comp];
+    if (comp === 'simple' || !n) return P * (1 + r * yrs);
+    return P * Math.pow(1 + r / n, n * yrs);
+  }
+
+  // FD form scanner block (called from openForm for type 'fd')
+  function fdScanHtml(h) {
+    return '<div class="card soft scan-box"><b>📷 Scan FD receipt</b><div class="hint">PDF or photo of the FD receipt / advice. It is read on this device and the details are filled in below; the file is saved in Documents › FD receipts.</div>' +
+      '<div class="row mt"><button type="button" class="btn sm grow" id="fd_pick">📄 Choose PDF / photo</button><button type="button" class="btn sm ghost grow" id="fd_camb">📷 Camera</button></div>' +
+      '<input type="file" id="fd_file" accept="application/pdf,image/*" hidden><input type="file" id="fd_cam" accept="image/*" capture="environment" hidden>' +
+      '<div id="fd_scan_out" class="hint mt"></div><div id="fd_docs" class="mt"></div></div>';
+  }
+  function bindFdScan(body, h, st) {
+    var out = $('#fd_scan_out', body);
+    var setV = function (id, v) { var e = $('#' + id, body); if (e && v !== undefined && v !== null && v !== '' && !(typeof v === 'number' && isNaN(v))) { e.value = v; e.dispatchEvent(new Event('input', { bubbles: true })); } };
+    function handle(file) {
+      if (!file) return;
+      if (file.size > 25 * 1048576) return toast('File is over 25 MB');
+      st.files.push(file);
+      out.innerHTML = '⏳ Reading ' + esc(file.name || 'file') + '…';
+      fileToText(file, function (msg) { out.textContent = '⏳ ' + msg; }).then(function (text) {
+        var r = parseFdText(text), got = [];
+        if (r.bank) { setV('f_bank', r.bank); got.push('bank'); }
+        if (r.principal) { setV('f_p', r.principal); got.push('principal ' + C.fmtINR(r.principal, 0)); }
+        if (r.rate) { setV('f_rate', r.rate); got.push(r.rate + '%'); }
+        if (r.startDate) { setV('f_start', isoDay(r.startDate)); got.push('start ' + fmtLocal(r.startDate)); }
+        if (r.maturityDate) { setV('f_mdate', isoDay(r.maturityDate)); got.push('maturity ' + fmtLocal(r.maturityDate)); }
+        if (r.tenureMonths !== undefined) { setV('f_tm', r.tenureMonths); setV('f_td', r.tenureDays || 0); }
+        if (r.compounding) { var sc = $('#f_comp', body); if (sc) { sc.value = r.compounding; sc.dispatchEvent(new Event('change', { bubbles: true })); } }
+        if (r.fdNo) { setV('f_fdno', r.fdNo); got.push('FD no. ' + r.fdNo); }
+        if (r.maturityAmount) { setV('f_mamt', r.maturityAmount); got.push('maturity amount ' + C.fmtINR(r.maturityAmount, 0)); }
+        out.innerHTML = got.length ? '✅ Found: ' + esc(got.join(' · ')) + '. <b>Please check the fields before saving.</b>' + (r.holder ? '<br>Holder on receipt: ' + esc(r.holder) : '') :
+          '⚠️ Could not read FD details from this file. The file will still be saved with the FD; fill the fields by hand.';
+        out.innerHTML += '<details class="mt"><summary>Text read from the file</summary><div class="pre small">' + esc(text.slice(0, 3000)) + '</div></details>';
+        drawDocs();
+      }).catch(function (e) { out.textContent = '⚠️ ' + e.message + ' · the file will still be saved with the FD.'; drawDocs(); });
+    }
+    function drawDocs() {
+      var box = $('#fd_docs', body); if (!box) return;
+      var pend = st.files.map(function (f) { return '<div class="doc"><div class="doc-ic">' + (/pdf/i.test(f.type) ? '📄' : '🖼️') + '</div><div class="grow"><div class="li-title">' + esc(f.name || 'scan') + '</div><div class="li-sub">will be saved with this FD</div></div></div>'; }).join('');
+      if (!window.Vault) { box.innerHTML = pend; return; }
+      Vault.listDocs().then(function (l) {
+        var mine = l.filter(function (d) { return d.holdingId === h.id; });
+        box.innerHTML = mine.map(function (d) { return '<div class="doc"><div class="doc-ic">' + (/pdf/i.test(d.type) ? '📄' : '🖼️') + '</div><div class="grow"><div class="li-title">' + esc(d.name) + '</div><div class="li-sub">saved · ' + fmtLocal(new Date(d.added)) + '</div></div><button type="button" class="btn sm ghost" data-fdv="' + esc(d.id) + '">View</button></div>'; }).join('') + pend;
+        $$('[data-fdv]', box).forEach(function (b) { b.onclick = function () { viewDoc(b.getAttribute('data-fdv')); }; });
+      }).catch(function () { box.innerHTML = pend; });
+    }
+    $('#fd_pick', body).onclick = function () { $('#fd_file', body).click(); };
+    $('#fd_camb', body).onclick = function () { $('#fd_cam', body).click(); };
+    ['fd_file', 'fd_cam'].forEach(function (id) { $('#' + id, body).onchange = function (e) { handle((e.target.files || [])[0]); e.target.value = ''; }; });
+    // maturity date <-> tenure
+    var md = $('#f_mdate', body);
+    if (md) md.addEventListener('change', function () {
+      var a = C.parseDate($('#f_start', body).value), b = C.parseDate(md.value);
+      if (a && b && b > a) { var t = tenureBetween(a, b); $('#f_tm', body).value = t.m; $('#f_td', body).value = t.d; $('#f_tm', body).dispatchEvent(new Event('input', { bubbles: true })); }
+    });
+    // calendar buttons when editing an existing FD
+    var cg = $('#fd_gcal', body); if (cg) cg.onclick = function () { var u = fdGcalUrl(h); if (u) window.open(u, '_blank', 'noopener'); else toast('Save the FD with dates first'); };
+    var ci = $('#fd_ics', body); if (ci) ci.onclick = function () { exportFdIcs([h]); };
+    drawDocs();
+  }
+  function fmtLocal(d) { return d ? d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' }) : '—'; }
+  function saveFdDocs(h, files) {
+    if (!files || !files.length || !window.Vault) return Promise.resolve();
+    var m = member(h.memberId), pid = m && m.personId;
+    Vault.persist();
+    var base = ('FD ' + (h.bank || '') + ' ' + (h.fdNo || '') + ' ' + (h.startDate || '')).replace(/\s+/g, ' ').trim();
+    return files.reduce(function (ch, f, i) {
+      return ch.then(function () {
+        var ext = (/pdf/i.test(f.type) ? '.pdf' : ((f.name || '').match(/\.\w+$/) || ['.jpg'])[0]);
+        return Vault.putDoc({ id: 'd_' + C.uid(), personId: pid || '', holdingId: h.id, folder: 'FD receipts', name: base + (files.length > 1 ? ' (' + (i + 1) + ')' : '') + ext, type: f.type || 'application/octet-stream', size: f.size, added: Date.now(), blob: f });
+      });
+    }, Promise.resolve()).then(function () { toast('FD receipt saved in Documents › FD receipts'); }).catch(function (e) { toast('Could not save receipt: ' + e.message); });
+  }
+
+  // ---------------- FD maturity reminders ----------------
+  function remCfg() { var r = S.settings.fdRemind || (S.settings.fdRemind = { on: true, days: [30, 7, 1], notify: false }); r.days = r.days || [30, 7, 1]; return r; }
+  function allFdRows() { return C.summarize(S, ctx(), {}).rows.filter(function (r) { return r.type === 'fd' && r.m.fd && r.m.fd.maturityDate && r.h.remind !== false; }); }
+  function dueFds() {
+    var cfg = remCfg(); if (!cfg.on) return [];
+    var maxD = Math.max.apply(null, cfg.days.concat([0])), now = Date.now();
+    return allFdRows().filter(function (r) { var f = r.m.fd; return (!f.matured && f.daysLeft <= maxD) || (f.matured && now - f.maturityDate < 10 * DAYMS); })
+      .sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; });
+  }
+  function reminderCardHtml() {
+    var due = dueFds(); if (!due.length) return '';
+    return '<div class="card span2 rem-card"><h3>⏰ FD maturity reminders <span class="muted small">next ' + Math.max.apply(null, remCfg().days) + ' days</span></h3>' + due.map(function (r) {
+      var f = r.m.fd, p = person((member(r.memberId) || {}).personId);
+      return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="rem-d ' + (f.matured ? 'past' : (f.daysLeft <= 7 ? 'soon' : '')) + '"><b>' + (f.matured ? '✓' : f.daysLeft) + '</b><span>' + (f.matured ? 'matured' : (f.daysLeft === 1 ? 'day' : 'days')) + '</span></div><div class="grow"><div class="li-title">' + esc(r.name) + (r.h.fdNo ? ' · ' + esc(r.h.fdNo) : '') + '</div><div class="li-sub">' + esc(p ? p.name : r.member) + ' · ' + C.fmtDate(f.maturityDate) + '</div></div><div class="li-right"><b>' + C.fmtINR(r.h.maturityAmount || f.maturity, 0) + '</b><span class="muted">' + (+r.h.rate || 0) + '%</span></div></div>';
+    }).join('') + '<button type="button" class="btn ghost sm" data-act="remset">Reminder settings ›</button></div>';
+  }
+  function notifyDueFds() {
+    var cfg = remCfg(); if (!cfg.on || !cfg.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+    var sent = S.settings.fdNotified || (S.settings.fdNotified = {}), changed = false;
+    allFdRows().forEach(function (r) {
+      var f = r.m.fd, thr = cfg.days.slice().sort(function (a, b) { return a - b; }).filter(function (d) { return f.daysLeft <= d; })[0];
+      if (f.matured) thr = 0; if (thr === undefined) return;
+      var key = r.id + '|' + compactDay(f.maturityDate) + '|' + thr; if (sent[key]) return;
+      sent[key] = Date.now(); changed = true;
+      var title = f.matured ? 'FD matured: ' + r.name : 'FD matures in ' + f.daysLeft + ' day' + (f.daysLeft === 1 ? '' : 's');
+      var bodyT = r.name + (r.h.fdNo ? ' (' + r.h.fdNo + ')' : '') + ' · ' + C.fmtINR(r.h.maturityAmount || f.maturity, 0) + ' on ' + C.fmtDate(f.maturityDate) + ' · ' + r.member;
+      var opt = { body: bodyT, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: 'fd-' + r.id };
+      if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) navigator.serviceWorker.getRegistration().then(function (reg) { if (reg) reg.showNotification(title, opt); else new Notification(title, opt); }).catch(function () { });
+      else try { new Notification(title, opt); } catch (e) { }
+    });
+    if (changed) save();
+  }
+  function fdGcalUrl(h) {
+    var f = C.fdValue(h); if (!f.maturityDate) return '';
+    var d = f.maturityDate, d2 = new Date(+d + DAYMS), m = member(h.memberId);
+    return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent('FD maturity: ' + (h.bank || 'FD') + (h.fdNo ? ' ' + h.fdNo : '')) +
+      '&dates=' + compactDay(d) + '/' + compactDay(d2) + '&details=' + encodeURIComponent((m ? m.name + '\n' : '') + 'Principal ' + C.fmtINR(+h.principal || 0, 0) + ' @ ' + (+h.rate || 0) + '%\nMaturity value ' + C.fmtINR(h.maturityAmount || f.maturity, 0) + '\n(Dugar Portfolio)');
+  }
+  function exportFdIcs(list) {
+    var cfg = remCfg(), lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Dugar Portfolio//FD reminders//EN', 'CALSCALE:GREGORIAN'], n = 0;
+    var esc2 = function (t) { return String(t).replace(/[\\;,]/g, function (c) { return '\\' + c; }).replace(/\n/g, '\\n'); };
+    list.forEach(function (h) {
+      var f = C.fdValue(h); if (!f.maturityDate) return; n++;
+      var m = member(h.memberId), d = f.maturityDate;
+      lines.push('BEGIN:VEVENT', 'UID:fd-' + h.id + '@dugar-portfolio', 'DTSTAMP:' + new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z',
+        'DTSTART;VALUE=DATE:' + compactDay(d), 'DTEND;VALUE=DATE:' + compactDay(new Date(+d + DAYMS)),
+        'SUMMARY:' + esc2('FD maturity: ' + (h.bank || 'FD') + (h.fdNo ? ' ' + h.fdNo : '') + ' · ' + C.fmtINR(h.maturityAmount || f.maturity, 0)),
+        'DESCRIPTION:' + esc2((m ? m.name + '\n' : '') + 'Principal ' + C.fmtINR(+h.principal || 0, 0) + ' @ ' + (+h.rate || 0) + '%\nMaturity value ' + C.fmtINR(h.maturityAmount || f.maturity, 0)));
+      cfg.days.forEach(function (dd) { lines.push('BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + esc2('FD matures ' + (dd ? 'in ' + dd + ' days' : 'today')), 'TRIGGER:-P' + dd + 'DT-9H', 'END:VALARM'); });
+      lines.push('END:VEVENT');
+    });
+    lines.push('END:VCALENDAR');
+    if (!n) return toast('No FDs with a maturity date');
+    downloadBlob(new Blob([lines.join('\r\n')], { type: 'text/calendar' }), n === 1 ? 'fd-maturity.ics' : 'fd-maturities.ics');
+    toast(n + ' FD reminder' + (n > 1 ? 's' : '') + ' exported · open the file to add to your calendar');
+  }
+  function openReminderSettings() {
+    openSheet('FD maturity reminders', function (body) {
+      function draw() {
+        var cfg = remCfg(), perm = ('Notification' in window) ? Notification.permission : 'unsupported';
+        var x = '<div class="row between toggle-row"><div><b>Show maturity reminders</b><div class="hint">On the dashboard, before each FD matures.</div></div><label class="switch"><input type="checkbox" id="rm_on"' + (cfg.on ? ' checked' : '') + '><span></span></label></div>';
+        x += '<div class="field"><label>Remind me (days before maturity)</label><div class="chips" id="rm_days">' + [90, 60, 30, 15, 7, 3, 1, 0].map(function (d) { return '<button type="button" class="chip' + (cfg.days.indexOf(d) >= 0 ? ' on' : '') + '" data-d="' + d + '">' + (d ? d + ' d' : 'On the day') + '</button>'; }).join('') + '</div></div>';
+        x += '<div class="row between toggle-row"><div><b>Phone notifications</b><div class="hint">' + (perm === 'denied' ? 'Blocked in browser settings. Allow notifications for this site to use it.' : (perm === 'unsupported' ? 'Not supported in this browser.' : 'Shown when you open the app on or after a reminder day. Install the app for best results.')) + '</div></div><label class="switch"><input type="checkbox" id="rm_nt"' + (cfg.notify && perm === 'granted' ? ' checked' : '') + (perm === 'denied' || perm === 'unsupported' ? ' disabled' : '') + '><span></span></label></div>';
+        x += '<div class="card soft"><b>📅 Reminders that ring even when the app is closed</b><div class="hint">Add FD maturities to your phone calendar, with alerts on the days chosen above.</div><button type="button" class="btn block mt" id="rm_ics">Export all FD maturities (.ics)</button><div class="hint mt">Or open an FD and tap “Google Calendar”.</div></div>';
+        var up = allFdRows().filter(function (r) { return !r.m.fd.matured; }).sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; }).slice(0, 12);
+        x += '<div class="section-title">Upcoming maturities</div>' + (up.length ? up.map(function (r) { return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="grow"><div class="li-title">' + esc(r.name) + '</div><div class="li-sub">' + esc(r.member) + ' · in ' + r.m.fd.daysLeft + ' days</div></div><div class="li-right"><b>' + C.fmtINR(r.h.maturityAmount || r.m.fd.maturity, 0) + '</b><span class="muted">' + C.fmtDate(r.m.fd.maturityDate) + '</span></div></div>'; }).join('') : '<div class="muted small">No upcoming FD maturities.</div>');
+        body.innerHTML = x;
+        $('#rm_on', body).onchange = function () { cfg.on = this.checked; save(); render(true); };
+        $$('#rm_days .chip', body).forEach(function (b) { b.onclick = function () { var d = +b.getAttribute('data-d'), i = cfg.days.indexOf(d); if (i >= 0) { if (cfg.days.length > 1) cfg.days.splice(i, 1); } else cfg.days.push(d); cfg.days.sort(function (a, b2) { return b2 - a; }); save(); draw(); }; });
+        var nt = $('#rm_nt', body); nt.onchange = function () {
+          var on = this.checked;
+          if (!on) { cfg.notify = false; save(); return; }
+          Notification.requestPermission().then(function (p) { cfg.notify = p === 'granted'; save(); draw(); if (p === 'granted') { toast('Notifications on'); notifyDueFds(); } else toast('Notifications not allowed'); });
+        };
+        $('#rm_ics', body).onclick = function () { exportFdIcs(S.holdings.filter(function (h) { return h.type === 'fd'; })); };
+        $$('[data-id]', body).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-id')); }; });
+      }
+      draw();
+    }, '', { size: 'form' });
+  }
+
+  // ---------------- Profiles screen ----------------
+  function maskMid(v, keepA, keepB) { v = String(v || ''); if (!v) return ''; if (v.length <= keepA + keepB) return v; return v.slice(0, keepA) + '••••' + v.slice(v.length - keepB); }
+  function renderProfiles(el) {
+    var x = '<div class="card soft hint">🔒 Personal profiles: name, date of birth, PAN, Aadhaar, bank & demat accounts, nominee and documents for every person. Stored only on this device' + (S.settings.pin ? ', opened with your app PIN.' : '. Set an app PIN in Settings › Security to lock them.') + '</div><div class="dgrid">';
+    (S.persons || []).forEach(function (p) {
+      var f = p.profile || {}, banks = (f.banks || []).length;
+      var filled = ['fullName', 'dob', 'pan', 'aadhaar', 'phone'].filter(function (k) { return f[k]; }).length + (banks ? 1 : 0);
+      x += '<div class="card prof-card"><div class="pc-head"><div class="avatar lg" style="background:' + esc(p.color || '#999') + '">' + esc(initials(p.name)) + '</div><div class="grow"><div class="li-title">' + esc(f.fullName || p.name) + '</div><div class="li-sub">' + esc([p.relation, p.entity && p.entity !== 'Individual' ? p.entity : ''].filter(Boolean).join(' · ') || 'Person') + '</div>' +
+        '<div class="prog mt"><i style="width:' + Math.round(filled / 6 * 100) + '%"></i></div><small class="muted">Profile ' + Math.round(filled / 6 * 100) + '% complete</small></div></div>' +
+        '<div class="kvs">' + kv('Date of birth', f.dob ? '••/••/' + String(f.dob).slice(0, 4) : '<span class="muted">—</span>') + kv('PAN', f.pan ? esc(maskMid(f.pan, 2, 1)) : '<span class="muted">—</span>') + kv('Aadhaar', f.aadhaar ? '•••• ' + esc(String(f.aadhaar).replace(/\D/g, '').slice(-4)) : '<span class="muted">—</span>') + kv('Bank accounts', banks ? String(banks) : '<span class="muted">—</span>') + '</div>' +
+        '<div class="pc-actions"><button class="btn sm" data-pf-open="' + esc(p.id) + '">🔒 Open</button><button class="btn sm ghost" data-pf-edit="' + esc(p.id) + '">✏️ Edit</button><button class="btn sm ghost" data-pf-scan="' + esc(p.id) + '">📷 Scan PAN / Aadhaar</button></div></div>';
+    });
+    x += '</div><button class="btn ghost block" id="pfAdd">+ Add person / entity</button><input type="file" id="pfScanIn" accept="application/pdf,image/*" hidden>';
+    el.innerHTML = x;
+    $$('[data-pf-open]', el).forEach(function (b) { b.onclick = function () { openProfile(b.getAttribute('data-pf-open')); }; });
+    $$('[data-pf-edit]', el).forEach(function (b) { b.onclick = function () { var id = b.getAttribute('data-pf-edit'); requirePin('Profiles hold PAN, Aadhaar and bank details.', function () { profileForm(id); }); }; });
+    var scanFor = null, inp2 = $('#pfScanIn', el);
+    $$('[data-pf-scan]', el).forEach(function (b) { b.onclick = function () { scanFor = b.getAttribute('data-pf-scan'); requirePin('Scanning adds ID details to the profile.', function () { inp2.click(); }); }; });
+    inp2.onchange = function (e) { var f = (e.target.files || [])[0]; e.target.value = ''; if (f && scanFor) scanIdCard(scanFor, f); };
+    $('#pfAdd', el).onclick = function () { personForm(null, function () { render(); }); };
+  }
+  function parseIdText(t) {
+    var s = String(t || ''), flat = s.replace(/\s+/g, ' '), r = {};
+    var pan = flat.toUpperCase().replace(/[^A-Z0-9 ]/g, ' ').match(/\b[A-Z]{5}[0-9]{4}[A-Z]\b/); if (pan) r.pan = pan[0];
+    var aad = flat.match(/\b[2-9]\d{3}\s?\d{4}\s?\d{4}\b/); if (aad) r.aadhaar = aad[0].replace(/\D/g, '');
+    var dob = flat.match(/(DOB|D\.O\.B|Date of Birth|Birth|जन्म)[^0-9]{0,20}(\d{2})[\/\-.](\d{2})[\/\-.](\d{4})/i) || flat.match(/\b(\d{2})\/(\d{2})\/(19\d{2}|20\d{2})\b/);
+    if (dob) { var d = dob.length === 5 ? [dob[2], dob[3], dob[4]] : [dob[1], dob[2], dob[3]]; r.dob = d[2] + '-' + d[1] + '-' + d[0]; }
+    var yob = !r.dob && flat.match(/(Year of Birth|YOB)[^0-9]{0,6}(\d{4})/i); if (yob) r.yob = yob[2];
+    return r;
+  }
+  function scanIdCard(pid, file) {
+    var p = person(pid); if (!p) return;
+    toast('Reading ' + (file.name || 'ID card') + '…');
+    var save2 = function () {
+      if (!window.Vault) return Promise.resolve();
+      Vault.persist();
+      return Vault.putDoc({ id: 'd_' + C.uid(), personId: pid, folder: 'ID proofs', name: (p.name + ' ID ' + fmtLocal(new Date())).replace(/\s+/g, ' ') + (/pdf/i.test(file.type) ? '.pdf' : ((file.name || '').match(/\.\w+$/) || ['.jpg'])[0]), type: file.type, size: file.size, added: Date.now(), blob: file });
+    };
+    fileToText(file, function (m) { toast(m); }).then(function (text) {
+      var r = parseIdText(text), f = p.profile || {}, opts = [], found = [];
+      if (r.pan) found.push('PAN ' + r.pan); if (r.aadhaar) found.push('Aadhaar •••• ' + r.aadhaar.slice(-4)); if (r.dob) found.push('DOB ' + r.dob.split('-').reverse().join('/'));
+      if (!found.length) { save2().then(function () { toast('No PAN / Aadhaar number found · card saved in Documents › ID proofs'); }); return; }
+      opts.push({ label: 'Add to ' + p.name + '’s profile', sub: found.join(' · ') + (f.pan && r.pan && f.pan !== r.pan ? ' (replaces saved PAN)' : ''), value: 'yes' });
+      opts.push({ label: 'Only save the card image', value: 'doc' }); opts.push({ label: 'Cancel', value: '' });
+      picker('Found on the card', opts, function (v) {
+        if (!v) return;
+        if (v === 'yes') { p.profile = f; if (r.pan) f.pan = r.pan; if (r.aadhaar) f.aadhaar = r.aadhaar; if (r.dob && p.entity !== 'HUF') f.dob = r.dob; save(); }
+        save2().then(function () { toast(v === 'yes' ? 'Profile updated · card saved in Documents › ID proofs' : 'Card saved in Documents › ID proofs'); render(true); });
+      });
+    }).catch(function (e) { save2().then(function () { toast(e.message + ' · card saved in Documents'); }); });
+  }
+
+  // ---------------- Documents screen ----------------
+  var DOC_FOLDERS = ['FD receipts', 'ID proofs', 'Bank', 'Insurance', 'Tax / ITR', 'Property', 'Statements', 'Other'];
+  var docFilter = { folder: '', person: '' }, docsUnlocked = false;
+  function docFolderOf(d) { return d.folder || (d.holdingId ? 'FD receipts' : 'Profile documents'); }
+  function renderDocs(el) {
+    if (S.settings.pin && S.settings.pin.hash && !docsUnlocked) {
+      el.innerHTML = '<div class="card empty"><div class="em">🔒</div><b>Documents are locked</b><p>FD receipts, ID proofs and other files are protected by your app PIN.</p><button class="btn" id="docUnlock">Unlock</button></div>';
+      $('#docUnlock', el).onclick = function () { requirePin('Documents hold ID proofs and receipts.', function () { docsUnlocked = true; setTimeout(function () { docsUnlocked = false; }, 5 * 60000); render(); }); };
+      return;
+    }
+    el.innerHTML = '<div class="card"><div class="muted small">Loading documents…</div></div>';
+    if (!window.Vault) { el.innerHTML = '<div class="card">Document storage is not available in this browser.</div>'; return; }
+    Vault.listDocs().then(function (all) {
+      if (tab !== 'docs') return;
+      var folders = {}; all.forEach(function (d) { var k = docFolderOf(d); (folders[k] = folders[k] || []).push(d); });
+      var names = Object.keys(folders).sort(function (a, b) { return (DOC_FOLDERS.indexOf(a) + 99) % 99 - (DOC_FOLDERS.indexOf(b) + 99) % 99 || a.localeCompare(b); });
+      var list = all.filter(function (d) { return (!docFilter.folder || docFolderOf(d) === docFilter.folder) && (!docFilter.person || d.personId === docFilter.person); });
+      var total = all.reduce(function (s, d) { return s + (d.size || 0); }, 0);
+      var x = '<div class="card hero"><div class="lbl">Documents · stored only on this device</div><div class="big">' + all.length + ' file' + (all.length === 1 ? '' : 's') + '</div><div class="hero-status"><div class="pstat">' + (total / 1048576).toFixed(1) + ' MB · ' + names.length + ' folder' + (names.length === 1 ? '' : 's') + '</div></div></div>';
+      x += '<div class="folder-grid">' + ['<button type="button" class="folder-tile' + (!docFilter.folder ? ' on' : '') + '" data-df=""><span>🗂️</span><b>All</b><small>' + all.length + '</small></button>'].concat(names.map(function (n) { return '<button type="button" class="folder-tile' + (docFilter.folder === n ? ' on' : '') + '" data-df="' + esc(n) + '"><span>' + (n === 'FD receipts' ? '🏦' : n === 'ID proofs' ? '🪪' : '📁') + '</span><b>' + esc(n) + '</b><small>' + folders[n].length + '</small></button>'; })).join('') + '</div>';
+      x += '<div class="chips mt"><button type="button" class="chip' + (!docFilter.person ? ' on' : '') + '" data-dp="">Everyone</button>' + (S.persons || []).map(function (p) { return '<button type="button" class="chip' + (docFilter.person === p.id ? ' on' : '') + '" data-dp="' + esc(p.id) + '">' + esc(p.name) + '</button>'; }).join('') + '</div>';
+      x += '<div class="card mt">' + (list.length ? list.map(function (d) {
+        var p = person(d.personId), hh = d.holdingId && S.holdings.filter(function (q) { return q.id === d.holdingId; })[0];
+        return '<div class="doc"><div class="doc-ic">' + (/^image\//.test(d.type) ? '🖼️' : (/pdf/.test(d.type) ? '📄' : '📎')) + '</div><div class="grow"><div class="li-title">' + esc(d.name) + '</div><div class="li-sub">' + esc(docFolderOf(d)) + (p ? ' · ' + esc(p.name) : '') + (hh ? ' · FD ' + esc(hh.bank || '') : '') + ' · ' + ((d.size || 0) / 1024).toFixed(0) + ' KB · ' + fmtLocal(new Date(d.added)) + '</div></div>' +
+          '<button class="icon-btn" data-dv="' + esc(d.id) + '" aria-label="View">👁</button><button class="icon-btn" data-dm="' + esc(d.id) + '" aria-label="More">⋯</button></div>';
+      }).join('') : '<div class="muted small">No documents here yet.</div>') + '</div>';
+      x += '<div class="row wrap-gap"><button class="btn" id="docUp">📎 Add document</button><button class="btn ghost" id="docCam">📷 Camera</button></div><input type="file" id="docIn2" accept="application/pdf,image/*" multiple hidden><input type="file" id="docCam2" accept="image/*" capture="environment" hidden>';
+      el.innerHTML = x;
+      $$('[data-df]', el).forEach(function (b) { b.onclick = function () { docFilter.folder = b.getAttribute('data-df'); render(true); }; });
+      $$('[data-dp]', el).forEach(function (b) { b.onclick = function () { docFilter.person = b.getAttribute('data-dp'); render(true); }; });
+      $$('[data-dv]', el).forEach(function (b) { b.onclick = function () { viewDoc(b.getAttribute('data-dv')); }; });
+      $$('[data-dm]', el).forEach(function (b) {
+        b.onclick = function () {
+          var id = b.getAttribute('data-dm');
+          picker('Document', [{ label: '⬇ Download', value: 'dl' }, { label: '📁 Move to folder…', value: 'mv' }, { label: '🗑 Delete', value: 'del' }], function (v) {
+            if (v === 'dl') downloadDoc(id);
+            else if (v === 'del') confirmBox('Delete this document from the device?', function () { Vault.delDoc(id).then(function () { toast('Deleted'); render(true); }); });
+            else if (v === 'mv') picker('Move to', DOC_FOLDERS.map(function (f) { return { label: f, value: f }; }), function (f) { Vault.getDoc(id).then(function (d) { d.folder = f; return Vault.putDoc(d); }).then(function () { toast('Moved to ' + f); render(true); }); });
+          });
+        };
+      });
+      var upload = function (files) {
+        if (!files.length) return;
+        picker('Save in folder', DOC_FOLDERS.map(function (f) { return { label: f, value: f, on: f === (docFilter.folder || 'Other') }; }), function (folder) {
+          var pickPerson = function (cb) { if (docFilter.person) return cb(docFilter.person); picker('Whose document?', [{ label: 'Family / general', value: '' }].concat((S.persons || []).map(function (p) { return { label: p.name, value: p.id }; })), cb); };
+          pickPerson(function (pid) {
+            Vault.persist();
+            files.reduce(function (ch, f) { return ch.then(function () { if (f.size > 25 * 1048576) { toast(f.name + ' is over 25 MB, skipped'); return; } return Vault.putDoc({ id: 'd_' + C.uid(), personId: pid || '', folder: folder, name: f.name || 'scan.jpg', type: f.type || 'application/octet-stream', size: f.size, added: Date.now(), blob: f }); }); }, Promise.resolve())
+              .then(function () { toast(files.length + ' saved in ' + folder); render(true); }).catch(function (e) { toast('Could not save: ' + e.message); });
+          });
+        });
+      };
+      $('#docUp', el).onclick = function () { $('#docIn2', el).click(); };
+      $('#docCam', el).onclick = function () { $('#docCam2', el).click(); };
+      ['docIn2', 'docCam2'].forEach(function (id) { $('#' + id, el).onchange = function (e) { var fs = Array.prototype.slice.call(e.target.files || []); e.target.value = ''; upload(fs); }; });
+    }).catch(function (e) { el.innerHTML = '<div class="card">Could not open document storage: ' + esc(e.message) + '</div>'; });
+  }
+
+  // ---------------- Analysis: sector-wise and more ----------------
+  var anSec = 'sector', secJob = null;
+  var AN_SECTIONS = [['sector', '🏭 Sector-wise'], ['industry', '🔧 Industry'], ['conc', '🎯 Concentration'], ['mix', '🧩 Asset mix'], ['fd', '🏦 FD ladder'], ['income', '💰 Income'], ['tax', '🧾 Tax view']];
+  function sectorOf(ys, sym) {
+    var o = (S.sectorOverride || {})[String(sym).toUpperCase()]; if (o) return { sector: o, industry: o, manual: true };
+    var c = (CACHE.sectors || {})[ys]; return c && c.sector ? c : null;
+  }
+  function ensureSectors() {
+    if (secJob) return secJob;
+    CACHE.sectors = CACHE.sectors || {};
+    var need = stockSymbols().filter(function (ys) { var c = CACHE.sectors[ys]; return !c || (!c.sector && Date.now() - (c.t || 0) > 7 * DAYMS); });
+    if (!need.length) return Promise.resolve();
+    secJob = pool(need, 3, function (ys) {
+      return yahoo('/v1/finance/search?q=' + encodeURIComponent(ys) + '&quotesCount=3&newsCount=0').then(function (t) {
+        var j = JSON.parse(t), q = (j.quotes || []).filter(function (x) { return x.symbol === ys; })[0] || (j.quotes || [])[0] || {};
+        CACHE.sectors[ys] = { sector: q.sectorDisp || q.sector || '', industry: q.industryDisp || q.industry || '', t: Date.now() };
+      }).catch(function () { CACHE.sectors[ys] = { sector: '', industry: '', t: Date.now() }; });
+    }).then(function () { secJob = null; saveCache(); if (tab === 'analysis') render(true); });
+    return secJob;
+  }
+  function groupStocks(agg, key) {
+    var g = {}, list = [];
+    agg.forEach(function (a) {
+      var s = sectorOf(a.ys, a.symbol), k = s ? (key === 'industry' ? (s.industry || s.sector) : s.sector) : 'Unclassified';
+      var x = g[k]; if (!x) { x = g[k] = { name: k, value: 0, invested: 0, pnl: 0, day: 0, items: [] }; list.push(x); }
+      x.value += a.value; x.invested += a.invested; x.pnl += a.pnl; x.day += a.dayChange || 0; x.items.push(a);
+    });
+    return list.sort(function (a, b) { return b.value - a.value; });
+  }
+  function renderAnalysis(el) {
+    var t = C.summarize(S, ctx(), scopeOpts());
+    var agg = A.aggregateStocks(t.rows, CACHE.quotes, CACHE.stats).filter(function (a) { return a.value > 0; }).sort(function (a, b) { return b.value - a.value; });
+    var eqTot = agg.reduce(function (s, a) { return s + a.value; }, 0);
+    var x = '<div class="chips an-tabs">' + AN_SECTIONS.map(function (s) { return '<button type="button" class="chip' + (anSec === s[0] ? ' on' : '') + '" data-an="' + s[0] + '">' + s[1] + '</button>'; }).join('') + '</div>';
+    var after = [];
+    if (anSec === 'sector' || anSec === 'industry') {
+      ensureSectors();
+      var groups = groupStocks(agg, anSec), unc = groups.filter(function (g) { return g.name === 'Unclassified'; })[0];
+      var items = groups.map(function (g, i) { return { label: g.name, value: g.value, color: g.name === 'Unclassified' ? '#999' : Charts.PALETTE[i % Charts.PALETTE.length] }; });
+      x += '<div class="dgrid"><div class="card"><h3>' + (anSec === 'sector' ? 'Sector' : 'Industry') + ' allocation <span class="muted small">' + esc(scopeName()) + ' · stocks ' + C.fmtShort(eqTot) + '</span></h3>' + (agg.length ? '<div class="donut-wrap"><canvas id="anDonut"></canvas>' + legend(items.slice(0, 12)) + '</div>' : '<div class="muted small">No stocks in this view.</div>') + (secJob ? '<div class="pstat">⏳ Loading sector data…</div>' : '') + '</div>';
+      x += '<div class="card"><h3>By value</h3>' + barsHtml(items.map(function (it) { return { label: it.label, value: it.value, color: it.color, sub: (it.value / (eqTot || 1) * 100).toFixed(1) + '%' }; })) + '</div>';
+      x += '<div class="card span2"><h3>Details <span class="muted small">tap a ' + (anSec === 'sector' ? 'sector' : 'industry') + '</span></h3>' + groups.map(function (g) {
+        return '<details class="dv-row"><summary><div class="grow"><div class="li-title">' + esc(g.name) + ' <span class="muted small">' + g.items.length + ' stock' + (g.items.length === 1 ? '' : 's') + '</span></div><div class="li-sub"><span class="' + cls(g.pnl) + '">P&amp;L ' + moneyS(g.pnl) + '</span> · <span class="' + cls(g.day) + '">today ' + moneyS(g.day) + '</span></div></div><div class="li-right"><b>' + C.fmtShort(g.value) + '</b><span class="muted">' + (g.value / (eqTot || 1) * 100).toFixed(1) + '%</span></div></summary><div class="dv-detail">' +
+          g.items.map(function (a) { var s = sectorOf(a.ys, a.symbol); return '<div class="dv-ev" data-sym="' + esc(a.ys) + '"><span><b>' + esc(a.symbol) + '</b>' + (anSec === 'sector' && s && s.industry ? ' <small class="muted">' + esc(s.industry) + '</small>' : '') + '</span><span class="' + cls(a.dayPct) + '">' + (isFinite(a.dayPct) ? C.fmtPct(a.dayPct) : '') + '</span><b>' + C.fmtShort(a.value) + '</b></div>'; }).join('') +
+          '<button type="button" class="btn ghost sm" data-setsec="' + esc(g.name) + '">✏️ Set sector for a stock</button></div></details>';
+      }).join('') + '</div></div>';
+      if (unc) x += '<p class="hint">' + unc.items.length + ' stock(s) have no sector from Yahoo yet. Use “Set sector for a stock” to classify them yourself.</p>';
+      after.push(function () {
+        var c = $('#anDonut', el); if (c) Charts.donut(c, items, { size: 130 });
+        $$('[data-setsec]', el).forEach(function (b) { b.onclick = function () { setSectorFlow(agg); }; });
+      });
+    } else if (anSec === 'conc') {
+      var w = agg.map(function (a) { return a.value / (eqTot || 1); });
+      var top = function (n) { return w.slice(0, n).reduce(function (s, v) { return s + v; }, 0) * 100; };
+      var hhi = w.reduce(function (s, v) { return s + v * v; }, 0), eff = hhi ? 1 / hhi : 0;
+      x += '<div class="kpis"><div class="kpi k1"><small>Stocks</small><b>' + agg.length + '</b><span>' + esc(scopeName()) + '</span></div><div class="kpi k2"><small>Top 5 weight</small><b>' + top(5).toFixed(1) + '%</b><span>of stock value</span></div><div class="kpi k3"><small>Top 10 weight</small><b>' + top(10).toFixed(1) + '%</b><span>of stock value</span></div><div class="kpi k4"><small>Effective no. of stocks</small><b>' + eff.toFixed(1) + '</b><span>diversification (1/HHI)</span></div></div>';
+      x += '<div class="card"><h3>Biggest positions</h3>' + barsHtml(agg.slice(0, 15).map(function (a, i) { return { label: a.symbol, value: a.value, color: (a.value / (eqTot || 1)) > 0.1 ? 'var(--loss)' : Charts.PALETTE[i % Charts.PALETTE.length], sub: (a.value / (eqTot || 1) * 100).toFixed(1) + '%', attr: ' data-sym="' + esc(a.ys) + '"' }; })) + '<p class="hint">Red bars: a single stock above 10% of your stock portfolio.</p></div>';
+      var gs = groupStocks(agg, 'sector').filter(function (g) { return g.name !== 'Unclassified'; });
+      if (gs[0]) x += '<div class="card soft">Largest sector: <b>' + esc(gs[0].name) + '</b> at ' + (gs[0].value / (eqTot || 1) * 100).toFixed(1) + '% of stocks.</div>';
+      ensureSectors();
+    } else if (anSec === 'mix') {
+      var all = C.summarize(S, ctx(), {}), clsSet = {}; all.rows.forEach(function (r) { clsSet[r.cls] = 1; }); var classes = Object.keys(clsSet);
+      x += '<div class="card"><h3>Asset mix by person</h3><div class="tbl-wrap"><table class="tbl"><thead><tr><th>Person</th>' + classes.map(function (k) { return '<th class="num">' + esc(C.CLASS_LABEL[k] || k) + '</th>'; }).join('') + '<th class="num">Total</th></tr></thead><tbody>' +
+        (S.persons || []).map(function (p) { var pt = personTotals(p.id); if (!pt.rows.length) return ''; return '<tr><td><b>' + esc(p.name) + '</b></td>' + classes.map(function (k) { var v = pt.byClass[k] || 0; return '<td class="num">' + (v ? C.fmtShort(v) + '<small>' + (v / (pt.value || 1) * 100).toFixed(0) + '%</small>' : '—') + '</td>'; }).join('') + '<td class="num"><b>' + C.fmtShort(pt.value) + '</b></td></tr>'; }).join('') +
+        '</tbody></table></div></div>';
+      var ci = classes.map(function (k) { return { label: C.CLASS_LABEL[k] || k, value: all.byClass[k] || 0, color: CLASS_COLOR[k] || '#999' }; }).sort(function (a, b) { return b.value - a.value; });
+      x += '<div class="card"><h3>Whole family</h3><div class="donut-wrap"><canvas id="anMix"></canvas>' + legend(ci) + '</div></div>';
+      after.push(function () { var c = $('#anMix', el); if (c) Charts.donut(c, ci, { size: 130 }); });
+    } else if (anSec === 'fd') {
+      var fds = t.rows.filter(function (r) { return r.type === 'fd' && r.m.fd; });
+      var live = fds.filter(function (r) { return !r.m.fd.matured; }), P = live.reduce(function (s, r) { return s + (+r.h.principal || 0); }, 0);
+      var wr = P ? live.reduce(function (s, r) { return s + (+r.h.principal || 0) * (+r.h.rate || 0); }, 0) / P : 0;
+      x += '<div class="kpis"><div class="kpi k1"><small>Active FDs</small><b>' + live.length + '</b><span>' + esc(scopeName()) + '</span></div><div class="kpi k2"><small>Principal</small><b>' + C.fmtShort(P) + '</b><span>value ' + C.fmtShort(live.reduce(function (s, r) { return s + r.value; }, 0)) + '</span></div><div class="kpi k3"><small>Avg rate</small><b>' + wr.toFixed(2) + '%</b><span>weighted</span></div><div class="kpi k4"><small>Maturing in 90 d</small><b>' + live.filter(function (r) { return r.m.fd.daysLeft <= 90; }).length + '</b><span>' + C.fmtShort(live.filter(function (r) { return r.m.fd.daysLeft <= 90; }).reduce(function (s, r) { return s + (r.h.maturityAmount || r.m.fd.maturity); }, 0)) + '</span></div></div>';
+      var byY = {}; live.forEach(function (r) { var y = r.m.fd.maturityDate.getFullYear(); byY[y] = (byY[y] || 0) + (r.h.maturityAmount || r.m.fd.maturity); });
+      x += '<div class="card"><h3>Maturity ladder <span class="muted small">maturity value by year</span></h3>' + barsHtml(Object.keys(byY).sort().map(function (y) { return { label: y, value: byY[y], color: 'var(--accent)' }; })) + '</div>';
+      var bank = {}; live.forEach(function (r) { var p = (member(r.memberId) || {}).personId || '', k = (r.h.bank || 'Unknown') + '|' + p; bank[k] = (bank[k] || 0) + r.value; });
+      x += '<div class="card"><h3>Bank-wise exposure <span class="muted small">per person</span></h3>' + Object.keys(bank).sort(function (a, b) { return bank[b] - bank[a]; }).map(function (k) { var parts = k.split('|'), pp = person(parts[1]); var over = bank[k] > 500000; return '<div class="list-item"><div class="grow"><div class="li-title">' + esc(parts[0]) + (over ? ' <span class="badge warn">ABOVE ₹5 L</span>' : '') + '</div><div class="li-sub">' + esc(pp ? pp.name : '—') + '</div></div><div class="li-right"><b>' + C.fmtShort(bank[k]) + '</b></div></div>'; }).join('') + '<p class="hint">DICGC deposit insurance covers up to ₹5 lakh per depositor per bank (principal + interest). Amounts above that in one bank are flagged.</p></div>';
+      x += '<div class="card span2"><h3>All FDs by maturity</h3>' + live.sort(function (a, b) { return a.m.fd.maturityDate - b.m.fd.maturityDate; }).map(function (r) { return '<div class="list-item" data-id="' + esc(r.id) + '"><div class="grow"><div class="li-title">' + esc(r.name) + (r.h.fdNo ? ' · ' + esc(r.h.fdNo) : '') + '</div><div class="li-sub">' + esc(r.member) + ' · ' + (+r.h.rate || 0) + '% · ' + r.m.fd.daysLeft + ' days left</div></div><div class="li-right"><b>' + C.fmtINR(r.h.maturityAmount || r.m.fd.maturity, 0) + '</b><span class="muted">' + C.fmtDate(r.m.fd.maturityDate) + '</span></div></div>'; }).join('') + '<div class="row mt"><button class="btn ghost sm" data-act="remset">⏰ Reminder settings</button><button class="btn ghost sm" id="anIcs">📅 Export to calendar</button></div></div>';
+      after.push(function () { var b = $('#anIcs', el); if (b) b.onclick = function () { exportFdIcs(live.map(function (r) { return r.h; })); }; });
+    } else if (anSec === 'income') {
+      var dv = divIncome(), ids = scopeIds();
+      var div12 = dv ? dv.items.filter(function (i) { return !ids || ids.indexOf(i.memberId) >= 0; }).reduce(function (s, i) { return s + i.amount; }, 0) : NaN;
+      var fdRows = t.rows.filter(function (r) { return r.type === 'fd' && r.m.fd && !r.m.fd.matured; });
+      var fdInt = fdRows.reduce(function (s, r) { var P0 = +r.h.principal || 0; var nowV = r.value, yrs = Math.min(1, r.m.fd.daysLeft / 365); return s + Math.max(0, C.fdValue(r.h, new Date(Date.now() + yrs * 365 * DAYMS)).current - nowV); }, 0);
+      x += '<div class="kpis"><div class="kpi k4 tap" data-kpi="dividends"><small>Dividends · last 12 m</small><b>' + (isFinite(div12) ? C.fmtShort(div12) : '—') + '</b><span>' + (dv ? 'NSE ex-dates' : 'loading calendar…') + '</span></div><div class="kpi k2"><small>FD interest · next 12 m</small><b>' + C.fmtShort(fdInt) + '</b><span>accrual estimate</span></div></div>';
+      x += '<p class="hint">Dividend = current quantity × dividend per share for NSE ex-dates in the last 12 months. FD interest = estimated accrual on active FDs over the next 12 months (or until maturity). Interest is taxable at your slab; TDS applies above ₹40,000 a year per bank (₹50,000 for seniors).</p>';
+      if (!dv) ensureEvents().then(function () { if (tab === 'analysis') render(true); });
+      after.push(function () { $$('[data-kpi="dividends"]', el).forEach(function (n) { n.onclick = openDividends; }); });
+    } else if (anSec === 'tax') {
+      var now2 = Date.now(), lt = { g: 0, l: 0, n: 0 }, st = { g: 0, l: 0, n: 0 }, nodate = 0, rowsT = [];
+      t.rows.filter(function (r) { return (r.type === 'stock' || r.type === 'mf') && r.h.position !== 'short'; }).forEach(function (r) {
+        var bd = C.parseDate(r.h.buyDate); if (!bd) { nodate++; return; }
+        var days = (now2 - bd) / DAYMS, isLt = days > 365, b = isLt ? lt : st;
+        if (r.pnl >= 0) b.g += r.pnl; else b.l += r.pnl; b.n++;
+        rowsT.push({ r: r, days: days, lt: isLt });
+      });
+      x += '<div class="kpis"><div class="kpi k2"><small>Long-term (&gt; 1 yr)</small><b>' + moneyS(lt.g + lt.l) + '</b><span>' + lt.n + ' holdings · tax 12.5% above ₹1.25 L</span></div><div class="kpi k3"><small>Short-term (≤ 1 yr)</small><b>' + moneyS(st.g + st.l) + '</b><span>' + st.n + ' holdings · tax 20%</span></div></div>';
+      var soon = rowsT.filter(function (x2) { return !x2.lt && x2.r.pnl > 0 && x2.days > 300; }).sort(function (a, b) { return b.days - a.days; });
+      x += '<div class="card"><h3>Turning long-term soon <span class="muted small">in profit, within 65 days</span></h3>' + (soon.length ? soon.map(function (o) { return '<div class="list-item" data-id="' + esc(o.r.id) + '"><div class="grow"><div class="li-title">' + esc(o.r.name) + '</div><div class="li-sub">' + esc(o.r.member) + ' · long-term in ' + Math.ceil(366 - o.days) + ' days</div></div><div class="li-right"><b class="gain">' + moneyS(o.r.pnl) + '</b></div></div>'; }).join('') : '<div class="muted small">None.</div>') + '</div>';
+      var lossH = rowsT.filter(function (o) { return o.r.pnl < 0; }).sort(function (a, b) { return a.r.pnl - b.r.pnl; }).slice(0, 10);
+      x += '<div class="card"><h3>Unrealised losses <span class="muted small">could offset gains</span></h3>' + (lossH.length ? lossH.map(function (o) { return '<div class="list-item" data-id="' + esc(o.r.id) + '"><div class="grow"><div class="li-title">' + esc(o.r.name) + '</div><div class="li-sub">' + esc(o.r.member) + ' · ' + (o.lt ? 'long-term' : 'short-term') + '</div></div><div class="li-right"><b class="loss">' + moneyS(o.r.pnl) + '</b></div></div>'; }).join('') : '<div class="muted small">None.</div>') + '</div>';
+      x += '<p class="hint">Estimate on unrealised gains of listed equity / equity funds using buy dates (rates for transfers from 23 Jul 2024). ' + (nodate ? nodate + ' holding(s) without a buy date are not included. ' : '') + 'Not tax advice; debt funds and FDs are taxed at your slab.</p>';
+    }
+    el.innerHTML = x;
+    $$('[data-an]', el).forEach(function (b) { b.onclick = function () { anSec = b.getAttribute('data-an'); render(); }; });
+    $$('[data-sym]', el).forEach(function (n) { n.onclick = function () { openStockBySym(n.getAttribute('data-sym')); }; });
+    $$('[data-id]', el).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-id')); }; });
+    $$('[data-act="remset"]', el).forEach(function (n) { n.onclick = openReminderSettings; });
+    after.forEach(function (f) { f(); });
+  }
+  function setSectorFlow(agg) {
+    picker('Which stock?', agg.map(function (a) { var s = sectorOf(a.ys, a.symbol); return { label: a.symbol, sub: s ? s.sector + (s.manual ? ' (set by you)' : '') : 'Unclassified', value: a.symbol }; }), function (sym) {
+      var known = {}; Object.keys(CACHE.sectors || {}).forEach(function (k) { var s = CACHE.sectors[k].sector; if (s) known[s] = 1; });
+      ['Financial Services', 'Technology', 'Energy', 'Consumer Defensive', 'Consumer Cyclical', 'Healthcare', 'Industrials', 'Basic Materials', 'Utilities', 'Real Estate', 'Communication Services'].forEach(function (s) { known[s] = 1; });
+      picker('Sector for ' + sym, Object.keys(known).sort().map(function (s) { return { label: s, value: s }; }).concat([{ label: '↺ Use Yahoo’s sector', value: '__clear' }]), function (sec) {
+        S.sectorOverride = S.sectorOverride || {};
+        if (sec === '__clear') delete S.sectorOverride[sym.toUpperCase()]; else S.sectorOverride[sym.toUpperCase()] = sec;
+        save(); render(true);
+      });
+    });
+  }
+
   // ---------------- boot ----------------
   function boot() {
     load(); applyTheme();
@@ -2990,9 +3564,11 @@
     window.addEventListener('resize', function () { clearTimeout(rzT); rzT = setTimeout(function () { var w = isWide(); if (w !== wasWide) { wasWide = w; closeDrawer(); render(true); } else if (tab === 'dashboard' || tab === 'reports') render(true); }, 200); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (sheetStack.length || $('.modal-bg') || document.body.classList.contains('drawer-open'))) window.__onBack(); });
     var qt = (location.search.match(/[?&]tab=(\w+)/) || [])[1];
-    if (qt && /^(dashboard|holdings|reports|news|import|settings|family)$/.test(qt)) tab = qt;
+    if (qt && /^(dashboard|holdings|reports|news|import|settings|family|analysis|profiles|docs)$/.test(qt)) tab = qt;
     setTab(tab); renderDrawerScope(); renderInstallTop();
     setupBack();
+    setTimeout(notifyDueFds, 2500);
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) notifyDueFds(); });
     var du = $('#drawerUpdate'); if (du) du.onclick = function () { if (drawerIsOverlay()) closeDrawer(); if (updateInfo) openUpdateSheet(); else checkForUpdate(true); };
     renderUpdateBadge();
     var lastChk = +(localStorage.getItem('fp_upd_check') || 0);
@@ -3008,6 +3584,6 @@
       if (!document.hidden && CACHE.lastRefresh && Date.now() - CACHE.lastRefresh > 60000 && (C.isMarketOpen() || Date.now() - CACHE.lastRefresh > 3600000)) refreshAll();
     });
   }
-  window.__app = { state: function () { return S; }, refreshAll: refreshAll, httpGet: httpGet, exchangeQuote: exchangeQuote, EX: EX, setScope: setScope, setTab: function (t) { setTab(t); }, openProfile: function (id) { openProfile(id); }, openSyncPreview: openSyncPreview, openPreview: function (r) { openPreview(r); }, openStockSheet: function (id, o) { openStockSheet(id, o); }, setHoldView: function (v) { S.settings.holdView = v; render(); }, cache: function () { return CACHE; } };
+  window.__app = { state: function () { return S; }, openForm: function (t, h) { openForm(t, h); }, refreshAll: refreshAll, httpGet: httpGet, exchangeQuote: exchangeQuote, EX: EX, setScope: setScope, setTab: function (t) { setTab(t); }, openProfile: function (id) { openProfile(id); }, openSyncPreview: openSyncPreview, openPreview: function (r) { openPreview(r); }, openStockSheet: function (id, o) { openStockSheet(id, o); }, setHoldView: function (v) { S.settings.holdView = v; render(); }, cache: function () { return CACHE; } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
