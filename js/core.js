@@ -212,8 +212,8 @@
     if (h.type === 'stock') {
       var ys = yahooSymbol(h.symbol, h.exchange);
       m = stockMetrics(h, ctx.quotes && ctx.quotes[ys]);
-      name = h.name || h.symbol;
-      sub = (h.symbol || '') + ' · ' + (h.exchange || 'NSE') + (h.position === 'short' ? ' · SHORT' : '') + ' · ' + fmtNum(h.qty, 4) + ' sh';
+      name = stockName(h);
+      sub = stockLabel(h) + ' · ' + (h.exchange || 'NSE') + (h.isin && cleanSymbol(h.isin) !== cleanSymbol(stockLabel(h)) && isCodeLike(h.symbol) ? ' · ' + cleanSymbol(h.isin) : '') + (h.position === 'short' ? ' · SHORT' : '') + ' · ' + fmtNum(h.qty, 4) + ' sh';
     } else if (h.type === 'mf') {
       m = mfMetrics(h, ctx.navs && ctx.navs[h.schemeCode]);
       name = h.name || ('Scheme ' + h.schemeCode);
@@ -1045,6 +1045,84 @@
     return code || (isin ? first : null);
   }
 
+
+  // ---------- readable stock names (ISIN / BSE scrip code -> company name) ----------
+  // Some statements (Upstox, broker PDFs) give only an ISIN or a numeric scrip code. These are shown by company
+  // name instead. Order: the name in the import file, names resolved on this device (cached in state.names),
+  // then this small built-in list of common holdings.
+  var KNOWN_NAMES = {
+    'INE589A01014': 'NLC India', '513683': 'NLC India',
+    'INE002A01018': 'Reliance Industries', '500325': 'Reliance Industries',
+    'INE467B01029': 'Tata Consultancy Services', '532540': 'Tata Consultancy Services',
+    'INE040A01034': 'HDFC Bank', '500180': 'HDFC Bank',
+    'INE009A01021': 'Infosys', '500209': 'Infosys',
+    'INE090A01021': 'ICICI Bank', '532174': 'ICICI Bank',
+    'INE062A01020': 'State Bank of India', '500112': 'State Bank of India',
+    'INE154A01025': 'ITC', '500875': 'ITC',
+    'INE018A01030': 'Larsen & Toubro', '500510': 'Larsen & Toubro',
+    'INE397D01024': 'Bharti Airtel', '532454': 'Bharti Airtel',
+    'INE030A01027': 'Hindustan Unilever', '500696': 'Hindustan Unilever',
+    'INE238A01034': 'Axis Bank', '532215': 'Axis Bank',
+    'INE237A01028': 'Kotak Mahindra Bank', '500247': 'Kotak Mahindra Bank',
+    'INE733E01010': 'NTPC', '532555': 'NTPC',
+    'INE213A01029': 'Oil & Natural Gas Corporation', '500312': 'Oil & Natural Gas Corporation',
+    'INE522F01014': 'Coal India', '533278': 'Coal India',
+    'INE752E01010': 'Power Grid Corporation of India', '532898': 'Power Grid Corporation of India',
+    'INE075A01022': 'Wipro', '507685': 'Wipro',
+    'INE081A01020': 'Tata Steel', '500470': 'Tata Steel',
+    'INE155A01022': 'Tata Motors', '500570': 'Tata Motors',
+    'INE585B01010': 'Maruti Suzuki India', '532500': 'Maruti Suzuki India',
+    'INE044A01036': 'Sun Pharmaceutical Industries', '524715': 'Sun Pharmaceutical Industries',
+    'INE021A01026': 'Asian Paints', '500820': 'Asian Paints',
+    'INE296A01024': 'Bajaj Finance', '500034': 'Bajaj Finance',
+    'INE848E01016': 'NHPC', '533098': 'NHPC',
+    'INE257A01026': 'Bharat Heavy Electricals', '500103': 'Bharat Heavy Electricals',
+    'INE129A01019': 'GAIL (India)', '532155': 'GAIL (India)',
+    'INE242A01010': 'Indian Oil Corporation', '530965': 'Indian Oil Corporation',
+    'INE029A01011': 'Bharat Petroleum Corporation', '500547': 'Bharat Petroleum Corporation',
+    'INE114A01011': 'Steel Authority of India', '500113': 'Steel Authority of India',
+    'INE038A01020': 'Hindalco Industries', '500440': 'Hindalco Industries',
+    'INE205A01025': 'Vedanta', '500295': 'Vedanta',
+    'INE335Y01020': 'Indian Railway Catering & Tourism Corp', '542830': 'Indian Railway Catering & Tourism Corp',
+    'INE053F01010': 'Indian Railway Finance Corporation', '543257': 'Indian Railway Finance Corporation',
+    'INE263A01024': 'Bharat Electronics', '500049': 'Bharat Electronics',
+    'INE066F01020': 'Hindustan Aeronautics', '541154': 'Hindustan Aeronautics',
+    'INE239A01024': 'Nestle India', '500790': 'Nestle India'
+  };
+  var NAME_CACHE = {};
+  function setNameMap(m) { NAME_CACHE = m || {}; }
+  function isIsin(s) { return /^[A-Z]{2}[A-Z0-9]{9}\d$/.test(String(s || '').trim().toUpperCase()); }
+  // an ISIN, a bare number (BSE scrip / broker code) or nothing at all: not something to show as the stock's name
+  function isCodeLike(s) {
+    s = cleanSymbol(s);
+    return !s || isIsin(s) || /^\d{3,8}$/.test(s);
+  }
+  function knownName(code) {
+    var k = cleanSymbol(code);
+    if (!k) return '';
+    return NAME_CACHE[k] || KNOWN_NAMES[k] || '';
+  }
+  function tidyName(n) { return cleanSecName(n).replace(/\s+(LTD\.?|LIMITED)$/i, '').trim() || String(n || '').trim(); }
+  // Full readable company name of a stock holding (never an ISIN when a name is known anywhere)
+  function stockName(h) {
+    if (!h) return '';
+    if (h.name && !isCodeLike(h.name) && cleanSymbol(h.name) !== cleanSymbol(h.isin)) return String(h.name).trim();
+    return knownName(h.isin) || knownName(h.symbol) || String(h.name || h.symbol || h.isin || '').trim();
+  }
+  // Short label for lists, tiles and heatmaps: the ticker when it is a readable ticker (NLCINDIA),
+  // otherwise the company name (instead of INE589A01014 / 513683)
+  function stockLabel(h) {
+    if (!h) return '';
+    var sym = cleanSymbol(h.symbol);
+    if (sym && !isCodeLike(sym)) return sym;
+    var n = stockName(h);
+    return (n && !isCodeLike(n)) ? tidyName(n) : (sym || cleanSymbol(h.isin) || n);
+  }
+  // stock holdings whose name still has to be looked up (only an ISIN / code is known)
+  function needsName(h) {
+    return !!h && h.type === 'stock' && isCodeLike(stockLabel(h));
+  }
+
   var Core = {
     num: num, fmtINR: fmtINR, fmtShort: fmtShort, fmtNum: fmtNum, fmtPct: fmtPct,
     parseDate: parseDate, isoDate: isoDate, addMonths: addMonths, fmtDate: fmtDate, isMarketOpen: isMarketOpen, istNow: istNow,
@@ -1059,7 +1137,8 @@
     uid: uid, emptyState: emptyState, validateBackup: validateBackup, migrate: migrate, STATE_VERSION: STATE_VERSION,
     detectSource: detectSource, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
     ENTITIES: ENTITIES, entityGuess: entityGuess, personKey: personKey, holdingKey: holdingKey, mergeDrafts: mergeDrafts, snapshotDiff: snapshotDiff,
-    parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, parseIstStamp: parseIstStamp
+    parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, parseIstStamp: parseIstStamp,
+    isIsin: isIsin, isCodeLike: isCodeLike, knownName: knownName, stockName: stockName, stockLabel: stockLabel, needsName: needsName, setNameMap: setNameMap, KNOWN_NAMES: KNOWN_NAMES
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;

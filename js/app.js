@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '2.3.0';
+  var APP_VERSION = '2.4.0';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
   var WEB = !(Bridge && Bridge.httpGet) && !!window.WebNet;
@@ -26,8 +26,10 @@
       try { if (!localStorage.getItem(STATE_KEY + '_pre2')) localStorage.setItem(STATE_KEY + '_pre2', raw); } catch (e) { }
     }
     S = C.migrate(S);
-    if (!S.settings.backAsk) { S.settings.backAsk = 1; if (!S.settings.backMode || S.settings.backMode === 'smart') S.settings.backMode = 'ask'; }
+    // 2.4.0: exit confirmation is enforced for everyone (older 'smart' / 'confirm' / 'exit' choices are retired)
+    if ((S.settings.backAsk || 0) < 2 || S.settings.backMode !== 'ask') { S.settings.backAsk = 2; S.settings.backMode = 'ask'; }
     C.setCustomBrokers(S.customBrokers || []);
+    S.names = S.names || {}; C.setNameMap(S.names);
     if (S.settings.breadthView === 'color') S.settings.breadthView = 'table';
     // give every portfolio its own colour (older imports reused an 8-colour palette)
     var usedC = {};
@@ -309,10 +311,61 @@
     }).then(function () {
       CACHE.lastRefresh = Date.now(); saveCache();
       refreshing = false; $('#btnRefresh').classList.remove('spin');
+      resolveStockNames().catch(function () { });
       if (opts.force) toast(errs ? ('Updated (' + errs + ' failed' + (WEB ? ', price relay busy – try again in a minute' : '') + ')') : 'Prices updated');
       else if (errs && WEB && !refreshAll._warned) { refreshAll._warned = 1; toast('Some prices could not be loaded (relay busy). Showing last known values.'); }
       render(true);
     });
+  }
+
+
+  // ---------------- readable stock names (ISIN / numeric code -> company name) ----------------
+  // Order: name in the import file -> names already resolved on this device (S.names) -> built-in list (Core) ->
+  // name from the price quote (Yahoo / NSE / BSE) -> Yahoo search by ISIN / code (network). Results are kept in S.names.
+  var nameJob = null;
+  function nameKeysOf(h) { return [C.cleanSymbol(h.isin), C.cleanSymbol(h.symbol)].filter(function (k) { return k && C.isCodeLike(k); }); }
+  function rememberName(h, name) {
+    name = String(name || '').trim();
+    if (!name || C.isCodeLike(name)) return false;
+    S.names = S.names || {};
+    nameKeysOf(h).forEach(function (k) { S.names[k] = name; });
+    if (!h.isin && C.isIsin(h.symbol)) h.isin = C.cleanSymbol(h.symbol);
+    if (!h.name || C.isCodeLike(h.name) || C.cleanSymbol(h.name) === C.cleanSymbol(h.symbol)) h.name = name;
+    return true;
+  }
+  function resolveStockNames() {
+    S.names = S.names || {}; C.setNameMap(S.names);
+    var changed = false, todo = [], seen = {};
+    S.holdings.forEach(function (h) {
+      if (h.type !== 'stock') return;
+      // the import file's own name, when it is a real name, is remembered for the codes it came with
+      if (h.name && !C.isCodeLike(h.name) && nameKeysOf(h).some(function (k) { return !S.names[k]; })) { nameKeysOf(h).forEach(function (k) { if (!S.names[k]) { S.names[k] = String(h.name).trim(); changed = true; } }); }
+      if (!h.name || C.isCodeLike(h.name)) {
+        var known = C.knownName(h.isin) || C.knownName(h.symbol);
+        var q = CACHE.quotes[C.yahooSymbol(h.symbol, h.exchange)];
+        var qn = q && q.name && !C.isCodeLike(q.name) && !/\.(NS|BO)$/i.test(q.name) ? q.name : '';
+        if (known || qn) { if (rememberName(h, known || qn)) changed = true; return; }
+        var key = nameKeysOf(h)[0];
+        if (key && !seen[key]) { seen[key] = 1; todo.push(h); }
+      }
+    });
+    if (changed) save();
+    if (!todo.length || nameJob) return Promise.resolve(changed);
+    CACHE.nameMiss = CACHE.nameMiss || {};
+    todo = todo.filter(function (h) { var t = CACHE.nameMiss[nameKeysOf(h)[0]]; return !t || Date.now() - t > 24 * 3600000; }).slice(0, 15);
+    if (!todo.length) return Promise.resolve(changed);
+    nameJob = pool(todo, 1, function (h) {
+      var key = nameKeysOf(h)[0];
+      return yahoo('/v1/finance/search?q=' + encodeURIComponent(key) + '&quotesCount=6&newsCount=0').then(function (t) {
+        var r = C.parseYahooSearch(t).filter(function (x) { return /\.(NS|BO)$/.test(x.yahoo) && x.name && !C.isCodeLike(x.name); });
+        var pick = r.filter(function (x) { return /\.NS$/.test(x.yahoo); })[0] || r[0];
+        if (!pick) throw new Error('not found');
+        // every holding with the same code gets the name
+        S.holdings.forEach(function (o) { if (o.type === 'stock' && nameKeysOf(o).indexOf(key) >= 0) rememberName(o, pick.name); });
+        S.names[key] = pick.name; changed = true;
+      }).catch(function () { CACHE.nameMiss[key] = Date.now(); });
+    }).then(function () { nameJob = null; saveCache(); if (changed) { save(); render(true); } return changed; });
+    return nameJob;
   }
 
   // ---------------- UI shell ----------------
@@ -355,6 +408,35 @@
     ['mocha', 'Mocha', true, '#1c1714', ['#1c1714', '#e0a458', '#c97b4a']]
   ];
   function themeInfo(id) { return THEMES.filter(function (t) { return t[0] === id; })[0] || THEMES[0]; }
+  // ---------------- layouts (structure, separate from colour themes) ----------------
+  // classic: side menu + full cards (as before) · compact: dense lists, smaller cards and type ·
+  // grid: big tile dashboard with quick tiles and a bottom navigation bar (side menu becomes a pop-out everywhere)
+  var LAYOUTS = [['classic', 'Classic', 'Side menu, full-size cards (as before)'], ['compact', 'Compact', 'Dense lists, smaller cards and text: more on one screen'], ['grid', 'Cards / grid', 'Big tile dashboard with bottom navigation']];
+  function layoutInfo(v) { return LAYOUTS.filter(function (l) { return l[0] === v; })[0] || LAYOUTS[0]; }
+  function layoutName() { return layoutInfo(S && S.settings && S.settings.layout)[0]; }
+  function isGridLayout() { return layoutName() === 'grid'; }
+  function applyLayout() {
+    var b = document.body, cur = layoutName();
+    LAYOUTS.forEach(function (l) { b.classList.toggle('layout-' + l[0], l[0] === cur); });
+    var bn = $('#bottomNav'); if (bn) bn.hidden = cur !== 'grid';
+    try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: document.documentElement.classList.contains('dark'), theme: document.documentElement.getAttribute('data-theme') || '', layout: cur })); } catch (e) { }
+    if (cur !== 'grid' && isWide()) closeDrawer();
+    syncBottomNav();
+  }
+  function syncBottomNav() {
+    $$('#bottomNav [data-bn]').forEach(function (b) { var on = b.getAttribute('data-bn') === tab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
+  }
+  var QUICK_TILES = [['holdings', '📈', 'Holdings'], ['reports', '📊', 'Reports'], ['analysis', '🧭', 'Analysis'], ['family', '👪', 'Family'], ['profiles', '🪪', 'Profiles'], ['docs', '📁', 'Documents'], ['news', '📰', 'News'], ['import', '⬇️', 'Import'], ['settings', '⚙️', 'Settings']];
+  function quickTilesHtml() {
+    return '<div class="qtiles span2">' + QUICK_TILES.map(function (q) { return '<button type="button" class="qtile" data-qt="' + q[0] + '"><span class="qi">' + q[1] + '</span><span>' + esc(q[2]) + '</span></button>'; }).join('') + '</div>';
+  }
+  // ---------------- "Dugar Family" start-up splash (markup in index.html so it paints before the app loads) ----------------
+  function hideSplash(now) {
+    var sp = $('#splash'); if (!sp || sp.classList.contains('out')) return;
+    var t0 = window.__splashT0 || Date.now(), wait = now ? 0 : Math.max(0, 1500 - (Date.now() - t0));
+    clearTimeout(hideSplash._t);
+    hideSplash._t = setTimeout(function () { sp.classList.add('out'); setTimeout(function () { if (sp.parentNode) sp.parentNode.removeChild(sp); }, 450); }, wait);
+  }
   function applyTheme() {
     var th = S.settings.theme || 'auto', ti = themeInfo(th);
     var sysDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
@@ -365,6 +447,7 @@
     var meta = document.querySelector('meta[name="theme-color"]');
     if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta); }
     meta.setAttribute('content', ti[3] || (dark ? '#0d1017' : '#f4f6fb'));
+    if (S) try { localStorage.setItem('fp_ui_hint', JSON.stringify({ dark: dark, theme: document.documentElement.getAttribute('data-theme') || '', layout: layoutName() })); } catch (e) { }
   }
   function ctx() { return { quotes: CACHE.quotes, navs: CACHE.navs }; }
   function member(id) { return S.members.filter(function (m) { return m.id === id; })[0]; }
@@ -410,6 +493,7 @@
     tab = t;
     $$('#tabbar button').forEach(function (b) { var on = b.getAttribute('data-tab') === t; b.classList.toggle('active', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
     var main = $('#main'); main.classList.remove('fade-in'); void main.offsetWidth; main.classList.add('fade-in');
+    syncBottomNav();
     render();
   }
 
@@ -485,7 +569,8 @@
     if (h) openStockSheet(h.id);
   }
   function stockNameTd(a) {
-    return '<td class="nm"><b>' + esc(a.symbol) + '</b>' + priceTag(a.priceSource) + '<small>' + esc(a.name) + (a.memberIds && a.memberIds.length && !memberFilter ? ' · ' + a.memberIds.map(memberDot).join('') : '') + '</small></td>';
+    var nm = a.name && a.name !== a.label ? a.name : '', code = a.isin && C.isCodeLike(a.symbol) ? a.isin : (C.isCodeLike(a.symbol) ? C.cleanSymbol(a.symbol) : '');
+    return '<td class="nm"><b>' + esc(a.label || a.symbol) + '</b>' + priceTag(a.priceSource) + '<small>' + esc([nm, code].filter(Boolean).join(' · ')) + (a.memberIds && a.memberIds.length && !memberFilter ? ' · ' + a.memberIds.map(memberDot).join('') : '') + '</small></td>';
   }
   function barsHtml(items, fmt) {
     var max = Math.max.apply(null, items.map(function (i) { return Math.abs(i.value); }).concat([1]));
@@ -509,7 +594,7 @@
   function treemapItems(rows, n) {
     var agg = A.aggregateStocks(rows, CACHE.quotes, CACHE.stats);
     return agg.filter(function (a) { return a.value > 0; }).sort(function (a, b) { return b.value - a.value; }).slice(0, n || 60)
-      .map(function (a) { return { ys: a.ys, label: a.symbol, value: a.value, pct: a.priceSource === 'cost' ? NaN : a.dayPct }; });
+      .map(function (a) { return { ys: a.ys, label: a.label || a.symbol, value: a.value, pct: a.priceSource === 'cost' ? NaN : a.dayPct }; });
   }
   function priceStatusHtml(t, compact) {
     var x = '';
@@ -539,7 +624,7 @@
     openSheet('Holdings without live price', function (body) {
       var x = '<div class="card"><p class="hint">These are counted in net worth at <b>cost</b> (no price ever loaded) or at their <b>last known price</b> (latest refresh failed). Pull to refresh or tap ⟳ to retry; check the symbol if one never loads.</p>';
       x += tableHtml('unp', [
-        { k: 'n', label: 'Holding', v: function (r) { return r.name; }, td: function (r) { return '<td class="nm"><b>' + esc(r.h.symbol) + '</b>' + priceTag(r.m.priceSource) + '<small>' + esc(r.member) + '</small></td>'; } },
+        { k: 'n', label: 'Holding', v: function (r) { return r.name; }, td: function (r) { return '<td class="nm"><b>' + esc(r.type === 'stock' ? C.stockLabel(r.h) : r.h.symbol) + '</b>' + priceTag(r.m.priceSource) + '<small>' + esc(r.member) + '</small></td>'; } },
         { k: 'v', label: 'Counted at', num: 1, v: function (r) { return r.value; }, td: function (r) { return '<td class="num">' + money(r.value) + '</td>'; } },
         { k: 't', label: 'Price time', v: function (r) { return r.m.priceTime || 0; }, td: function (r) { return '<td>' + (r.m.priceTime ? fmtTime(r.m.priceTime) : '—') + '</td>'; } }
       ], rows, { rowAttr: function (r) { return ' data-id="' + esc(r.id) + '"'; }, empty: 'All holdings have live prices.' });
@@ -579,6 +664,7 @@
     h += '<div class="kpi k4 tap" data-kpi="dividends" role="button" tabindex="0"><small>Dividends (12 m)</small><b>' + (dv ? C.fmtShort(isScoped() ? scopeIds().reduce(function (a, id) { return a + (dv.byMember[id] || 0); }, 0) : dv.total) : '—') + '</b><span>' + (dv ? 'estimated, NSE ex-dates' : 'open Reports to load') + '</span></div>';
     h += '</div>';
 
+    if (isGridLayout()) h += quickTilesHtml();
     h += indicesCard('span2');
     // allocation by portfolio / class
     var clsItems = Object.keys(t.byClass).map(function (k) { return { label: C.CLASS_LABEL[k] || k, value: t.byClass[k], color: CLASS_COLOR[k] || '#999' }; }).sort(function (a, b) { return b.value - a.value; });
@@ -593,7 +679,7 @@
       (allocItems.length ? '<div class="donut-wrap"><canvas id="dAlloc"></canvas>' + legend(allocItems.slice(0, 10)) + '</div>' : '<div class="muted small">' + (dashAlloc === 'sector' || dashAlloc === 'industry' ? (secJob ? 'Loading sector data…' : 'No stocks in this view.') : 'Nothing to show.') + '</div>') +
       '<button type="button" class="btn ghost sm mt" data-act="analysis">Full analysis ›</button></div>';
     // by stock
-    var topStocks = agg.slice(0, 10).map(function (a, i) { return { label: a.symbol, value: a.value, color: Charts.PALETTE[i % Charts.PALETTE.length], sub: (a.value / (t.value || 1) * 100).toFixed(1) + '%', attr: ' data-sym="' + esc(a.ys) + '"' }; });
+    var topStocks = agg.slice(0, 10).map(function (a, i) { return { label: a.label || a.symbol, value: a.value, color: Charts.PALETTE[i % Charts.PALETTE.length], sub: (a.value / (t.value || 1) * 100).toFixed(1) + '%', attr: ' data-sym="' + esc(a.ys) + '"' }; });
     if (topStocks.length) h += '<div class="card"><h3>Top holdings by value</h3>' + barsHtml(topStocks) + '</div>';
     // heatmap
     if (agg.length > 1) h += '<div class="card span2"><h3>Heatmap · today\'s change <span class="muted small">(size = value, top 60)</span></h3><div class="treemap" id="tmap"></div><div class="heat-legend"><span>-4%</span><i></i><span>+4%</span></div></div>';
@@ -616,7 +702,7 @@
       h += '<div class="card"><h3>Today\'s movers</h3><div class="movers">';
       movers.slice(0, 5).concat(movers.slice(-5).reverse()).forEach(function (a, i) {
         if (i === 5) h += '<div class="mv-sep"></div>';
-        h += '<div class="mv" data-sym="' + esc(a.ys) + '" style="' + heatBg(a.dayPct, 6) + '"><b>' + esc(a.symbol) + '</b><span>' + C.fmtINR(a.price) + '</span><span class="' + cls(a.dayPct) + '">' + C.fmtPct(a.dayPct) + '</span></div>';
+        h += '<div class="mv" data-sym="' + esc(a.ys) + '" style="' + heatBg(a.dayPct, 6) + '"><b>' + esc(a.label || a.symbol) + '</b><span>' + C.fmtINR(a.price) + '</span><span class="' + cls(a.dayPct) + '">' + C.fmtPct(a.dayPct) + '</span></div>';
       });
       h += '</div><button class="btn ghost sm" data-act="reports">All reports ›</button></div>';
     }
@@ -652,6 +738,7 @@
     $$('[data-act="unpriced"]', el).forEach(function (n) { n.onclick = showUnpriced; });
     $$('[data-act="reports"]', el).forEach(function (n) { n.onclick = function () { setTab('reports'); }; });
     $$('[data-act="remset"]', el).forEach(function (n) { n.onclick = openReminderSettings; });
+    $$('[data-qt]', el).forEach(function (n) { n.onclick = function () { setTab(n.getAttribute('data-qt')); }; });
     $$('[data-kpi]', el).forEach(function (n) {
       var go = function () {
         var k = n.getAttribute('data-kpi');
@@ -691,14 +778,14 @@
           if (mode === 'heat') return s + '<div class="treemap" id="' + id + '"></div>';
           return s + '<div class="tbl-wrap br-wrap"><table class="tbl br-tbl"><thead><tr><th>Stock</th><th class="num">LTP</th><th class="num">Prev close</th><th class="num">% chg</th><th class="num">₹ chg / sh</th><th class="num">Qty</th><th class="num">Your ₹ chg</th></tr></thead><tbody>' + list.map(function (a) {
             var per = isFinite(a.prevClose) && a.prevClose ? a.price - a.prevClose : (a.qty ? (a.dayChange || 0) / a.qty : 0);
-            return '<tr class="br-tile" data-sym="' + esc(a.ys) + '"><td><b>' + esc(a.symbol) + '</b></td><td class="num">' + C.fmtNum(a.price, 2) + '</td><td class="num">' + (isFinite(a.prevClose) ? C.fmtNum(a.prevClose, 2) : '—') + '</td><td class="num" style="' + heatBg(a.dayPct, 5) + '"><b class="' + cls(a.dayPct) + '">' + C.fmtPct(a.dayPct) + '</b></td><td class="num ' + cls(per) + '">' + (per >= 0 ? '+' : '') + C.fmtNum(per, 2) + '</td><td class="num">' + C.fmtNum(a.qty, 0) + '</td><td class="num"><b class="' + cls(a.dayChange) + '">' + moneyS(a.dayChange || 0) + '</b></td></tr>';
+            return '<tr class="br-tile" data-sym="' + esc(a.ys) + '"><td><b>' + esc(a.label || a.symbol) + '</b></td><td class="num">' + C.fmtNum(a.price, 2) + '</td><td class="num">' + (isFinite(a.prevClose) ? C.fmtNum(a.prevClose, 2) : '—') + '</td><td class="num" style="' + heatBg(a.dayPct, 5) + '"><b class="' + cls(a.dayPct) + '">' + C.fmtPct(a.dayPct) + '</b></td><td class="num ' + cls(per) + '">' + (per >= 0 ? '+' : '') + C.fmtNum(per, 2) + '</td><td class="num">' + C.fmtNum(a.qty, 0) + '</td><td class="num"><b class="' + cls(a.dayChange) + '">' + moneyS(a.dayChange || 0) + '</b></td></tr>';
           }).join('') + '<tr class="br-tot"><td colspan="6"><b>Total</b></td><td class="num"><b class="' + cls(sum(list)) + '">' + moneyS(sum(list)) + '</b></td></tr></tbody></table></div>';
         }
         x += section('📈 Advances', adv, 'brAdv') + section('📉 Declines', dec, 'brDec');
         if (!agg.length) x += '<p class="hint">No live prices yet. Pull down or tap ⟳ to refresh prices.</p>';
         x += '<p class="hint mt">Colour = today\'s % change' + (mode === 'heat' ? ', tile size = holding value' : '') + '. Tap a stock for details. Default view can be changed in Settings › Appearance.</p>';
         body.innerHTML = x;
-        var toItems = function (l) { return l.filter(function (a) { return a.value > 0; }).map(function (a) { return { ys: a.ys, label: a.symbol, value: a.value, pct: a.dayPct }; }); };
+        var toItems = function (l) { return l.filter(function (a) { return a.value > 0; }).map(function (a) { return { ys: a.ys, label: a.label || a.symbol, value: a.value, pct: a.dayPct }; }); };
         if (mode === 'heat') { drawTreemap($('#brAdv', body), toItems(adv)); drawTreemap($('#brDec', body), toItems(dec)); }
         $$('.br-tile', body).forEach(function (n) { n.onclick = function () { openStockBySym(n.getAttribute('data-sym')); }; });
         $$('#brSeg button', body).forEach(function (b) { b.onclick = function () { S.settings.breadthView = b.getAttribute('data-v'); save(); draw(); }; });
@@ -930,28 +1017,56 @@
       CACHE.indices = { ts: Date.now(), q: m }; saveCache();
     }).catch(function (e) { if (CACHE.indices) CACHE.indices.err = e.message; }).then(function () {
       idxJob = null;
-      $$('.idx-box').forEach(function (b) { b.innerHTML = indicesInner(); });
+      $$('.idx-box').forEach(function (b) { b.innerHTML = indicesInner(); bindIndexTiles(b); });
     });
     return idxJob;
+  }
+  // Index heatmap: same colour scale and tile look as the advances / declines heatmap (green / red, intensity = % change).
+  // Benchmarks first, then sector indices sorted by today's move. Tap a tile for its level and previous close.
+  var IDX_BENCH = { '^NSEI': 1, '^BSESN': 1, '^NSEBANK': 1, '^CNX100': 1, '^NSEMDCP50': 1, 'NIFTY_MIDCAP_100.NS': 1, '^CNXSC': 1, '^INDIAVIX': 1 };
+  var IDX_CAP = 2; // indices move less than single stocks: full colour at ±2%
+  function indexRows() {
+    var c = CACHE.indices; if (!c || !c.q) return [];
+    return INDICES.map(function (i) {
+      var q = c.q[i[0]]; if (!q || !isFinite(q.price)) return null;
+      return { sym: i[0], name: i[1], price: q.price, prevClose: q.prevClose, pct: q.prevClose ? (q.price - q.prevClose) / q.prevClose * 100 : NaN, bench: !!IDX_BENCH[i[0]], vix: i[0] === '^INDIAVIX' };
+    }).filter(Boolean);
+  }
+  function indexTile(r, dark) {
+    // VIX up = more fear, so it is coloured inversely
+    var colPct = r.vix ? -r.pct : r.pct;
+    return '<button type="button" class="idx-tile' + (r.bench ? ' bench' : '') + '" data-idx="' + esc(r.sym) + '" style="background:' + A.heatColor(colPct, IDX_CAP, dark) + '" title="' + esc(r.name + ' ' + C.fmtPct(r.pct) + (r.vix ? ' (volatility: up = more fear)' : '')) + '">' +
+      '<b>' + esc(r.name) + '</b><span class="lv">' + C.fmtNum(r.price, 2) + '</span><span class="p">' + C.fmtPct(r.pct) + '</span></button>';
   }
   function indicesInner() {
     var c = CACHE.indices;
     if (!c || !c.q) return '<div class="muted small">Loading indices…</div>';
-    var dark = isDark();
-    return '<div class="idx-grid">' + INDICES.map(function (i) {
-      var q = c.q[i[0]]; if (!q) return '';
-      var pct = q.prevClose ? (q.price - q.prevClose) / q.prevClose * 100 : NaN;
-      var vix = i[0] === '^INDIAVIX';
-      return '<div class="idx" style="background:' + A.heatColor(pct, 2, dark) + '" title="' + esc(i[1] + (vix ? ' (volatility: up = more fear)' : '')) + '"><b>' + esc(i[1]) + '</b><span>' + C.fmtNum(q.price, 2) + '</span><span class="p">' + C.fmtPct(pct) + '</span></div>';
-    }).join('') + '</div><div class="hint" style="margin-top:6px">Yahoo Finance, may be delayed · ' + fmtTime(c.ts) + (c.err ? ' · last refresh failed' : '') + '</div>';
+    var dark = isDark(), rows = indexRows();
+    if (!rows.length) return '<div class="muted small">Indices unavailable right now' + (c.err ? ' (' + esc(c.err) + ')' : '') + '.</div>';
+    var bench = rows.filter(function (r) { return r.bench; }), sect = rows.filter(function (r) { return !r.bench; }).sort(function (a, b) { return (isFinite(b.pct) ? b.pct : -99) - (isFinite(a.pct) ? a.pct : -99); });
+    var nonVix = rows.filter(function (r) { return !r.vix && isFinite(r.pct); }), up = nonVix.filter(function (r) { return r.pct > 0; }).length, dn = nonVix.filter(function (r) { return r.pct < 0; }).length;
+    var x = '<div class="idx-sum"><span class="up">▲ ' + up + ' up</span><span class="dn">▼ ' + dn + ' down</span>' + (nonVix.length - up - dn ? '<span>' + (nonVix.length - up - dn) + ' flat</span>' : '') + '</div>';
+    x += '<div class="idx-heat bench">' + bench.map(function (r) { return indexTile(r, dark); }).join('') + '</div>';
+    if (sect.length) x += '<div class="idx-sub">Sectors</div><div class="idx-heat">' + sect.map(function (r) { return indexTile(r, dark); }).join('') + '</div>';
+    x += '<div class="heat-legend"><span>-' + IDX_CAP + '%</span><i></i><span>+' + IDX_CAP + '%</span></div>';
+    x += '<div class="hint" style="margin-top:4px">Yahoo Finance, may be delayed · ' + fmtTime(c.ts) + (c.err ? ' · last refresh failed' : '') + ' · India VIX coloured inversely (up = more fear)</div>';
+    return x;
   }
-  function indicesCard(extraCls) { return '<div class="card ' + (extraCls || '') + '"><h3>Market indices · today</h3><div class="idx-box">' + indicesInner() + '</div></div>'; }
+  function bindIndexTiles(root) {
+    $$('.idx-tile', root || document).forEach(function (b) {
+      b.onclick = function () {
+        var r = indexRows().filter(function (x) { return x.sym === b.getAttribute('data-idx'); })[0]; if (!r) return;
+        toast(r.name + ' ' + C.fmtNum(r.price, 2) + ' · ' + C.fmtPct(r.pct) + (isFinite(r.prevClose) ? ' · prev close ' + C.fmtNum(r.prevClose, 2) : ''));
+      };
+    });
+  }
+  function indicesCard(extraCls) { return '<div class="card idx-card ' + (extraCls || '') + '"><h3>Market indices · today <span class="muted small">heatmap</span></h3><div class="idx-box">' + indicesInner() + '</div></div>'; }
 
   // ---------------- reports tab ----------------
   var rpSec = 'summary';
   var RP_SECTIONS = [['summary', 'Portfolios'], ['heatmaps', 'Heatmaps'], ['movers', 'Gainers / losers'], ['volume', 'Volume'], ['dayrange', 'Day high / low'], ['w52', '52-week'], ['ath', 'All-time high / low'], ['nonperf', 'Non-performers'], ['biggest', 'Biggest holdings'], ['events', 'Events & dividends'], ['share', 'Shareholding'], ['insights', 'Insights']];
   function stockCols(extra, base) {
-    var cols = [{ k: 'sym', label: 'Stock', v: function (a) { return a.symbol; }, td: stockNameTd },
+    var cols = [{ k: 'sym', label: 'Stock', v: function (a) { return a.label || a.symbol; }, td: stockNameTd },
       { k: 'ltp', label: 'Price', num: 1, v: function (a) { return a.price; }, td: function (a) { return '<td class="num">' + (a.hasPrice ? C.fmtINR(a.price) + '<small>' + srcTag(CACHE.quotes[a.ys]) + '</small>' : '—') + '</td>'; } },
       { k: 'day', label: 'Today', num: 1, v: function (a) { return a.dayPct; }, td: function (a) { return fmtPctCell(a.dayPct, 5); } }];
     cols = cols.concat(extra || []);
@@ -1023,7 +1138,7 @@
       body += '<div class="card"><h3>🕳️ At / near all-time low <span class="muted small">within 10%</span></h3>' + tableHtml('atl1', ac, R.atAtl, { sort: 'fatl', dir: 'asc', rowAttr: symAttr, empty: statsN ? 'None near their all-time low' : 'Loading all-time data…' }) + '</div></div>';
       body += '<div class="card wide"><h3>All stocks · % from all-time high</h3>' + tableHtml('athall', ac, R.stocks.filter(function (a) { return isFinite(a.fromAth); }), { sort: 'fath', dir: 'asc', rowAttr: symAttr }) + '<p class="hint">All-time high/low use Yahoo monthly closes (split-adjusted) widened by the 52-week and today\'s range, so an intraday extreme older than a year may be slightly higher/lower.</p></div>';
     } else if (sec === 'nonperf') {
-      var nc = [{ k: 'sym', label: 'Stock', v: function (a) { return a.symbol; }, td: stockNameTd },
+      var nc = [{ k: 'sym', label: 'Stock', v: function (a) { return a.label || a.symbol; }, td: stockNameTd },
         { k: 'cost', label: 'Cost', num: 1, hideSm: 1, v: function (a) { return a.cost; }, td: function (a) { return '<td class="num">' + money(a.cost) + '</td>'; } },
         { k: 'val', label: 'Value', num: 1, v: function (a) { return a.value; }, td: function (a) { return '<td class="num">' + money(a.value) + '</td>'; } },
         { k: 'pnl', label: 'Loss', num: 1, v: function (a) { return a.pnl; }, td: function (a) { return '<td class="num ' + cls(a.pnl) + '">' + moneyS(a.pnl) + '</td>'; } },
@@ -1058,7 +1173,7 @@
     ensureStats(); ensureEvents(); if (sec === 'heatmaps') loadIndices();
   }
   function stockAlloc(list, n) {
-    var s = list.slice().sort(function (a, b) { return b.value - a.value; }), out = s.slice(0, n).map(function (a, i) { return { label: a.symbol, value: a.value, color: Charts.PALETTE[i % Charts.PALETTE.length] }; });
+    var s = list.slice().sort(function (a, b) { return b.value - a.value; }), out = s.slice(0, n).map(function (a, i) { return { label: a.label || a.symbol, value: a.value, color: Charts.PALETTE[i % Charts.PALETTE.length] }; });
     var rest = s.slice(n).reduce(function (x, a) { return x + Math.max(0, a.value); }, 0);
     if (rest > 0) out.push({ label: 'Others (' + (s.length - n) + ')', value: rest, color: '#95a5a6' });
     return out;
@@ -1092,7 +1207,7 @@
     var x = '<div class="card wide"><h3>Shareholding changes <span class="muted small">latest quarter vs previous · screener.in</span></h3>';
     x += shJob ? '<div class="pstat">Loading shareholding… <span id="shProg">' + shProgress.done + ' / ' + shProgress.total + '</span></div>' : '<button class="btn sm" id="shLoad">Load for top 30 holdings by value</button> <span class="hint">One request per stock (relay limits), cached for a week.</span>';
     x += tableHtml('sh', [
-      { k: 'sym', label: 'Stock', v: function (r) { return r.a.symbol; }, td: function (r) { return stockNameTd(r.a); } },
+      { k: 'sym', label: 'Stock', v: function (r) { return r.a.label || r.a.symbol; }, td: function (r) { return stockNameTd(r.a); } },
       { k: 'q', label: 'Quarter', hideSm: 1, v: function (r) { return r.ch.quarter; }, td: function (r) { return '<td>' + esc(r.ch.quarter) + '</td>'; } },
       { k: 'pr', label: 'Promoter', num: 1, v: function (r) { return r.ch.dPromoter; }, td: function (r) { return shCell(r.ch.promoter, r.ch.dPromoter); } },
       { k: 'fii', label: 'FII', num: 1, v: function (r) { return r.ch.dFii; }, td: function (r) { return shCell(r.ch.fii, r.ch.dFii); } },
@@ -1123,7 +1238,7 @@
         x += '<div class="card"><h3>🔻 Top losers today</h3>' + tableHtml('pl' + mid, sc, R.losers, { sort: 'day', dir: 'asc', rowAttr: symAttr, empty: 'None' }) + '</div>';
         x += '<div class="card"><h3>📉 Non-performers</h3>' + tableHtml('pn' + mid, stockCols([{ k: 'pnl', label: 'Loss', num: 1, v: function (a) { return a.pnl; }, td: function (a) { return '<td class="num loss">' + moneyS(a.pnl) + '</td>'; } }, { k: 'pnlp', label: 'Loss %', num: 1, v: function (a) { return a.pnlPct; }, td: function (a) { return fmtPctCell(a.pnlPct, 60); } }], false), R.nonPerformers, { sort: 'pnlp', dir: 'asc', limit: 10, rowAttr: symAttr, empty: 'All above cost' }) + '</div>';
         var nh = R.near52h.map(function (a) { return { a: a, k: 'High' }; }).concat(R.near52l.map(function (a) { return { a: a, k: 'Low' }; }));
-        x += '<div class="card"><h3>Near 52-week high / low</h3>' + tableHtml('p52' + mid, [{ k: 'sym', label: 'Stock', v: function (r) { return r.a.symbol; }, td: function (r) { return stockNameTd(r.a); } },
+        x += '<div class="card"><h3>Near 52-week high / low</h3>' + tableHtml('p52' + mid, [{ k: 'sym', label: 'Stock', v: function (r) { return r.a.label || r.a.symbol; }, td: function (r) { return stockNameTd(r.a); } },
           { k: 'k', label: 'Near', v: function (r) { return r.k; }, td: function (r) { return '<td><span class="badge ' + (r.k === 'High' ? 'pos' : 'neg') + '">52W ' + r.k.toUpperCase() + '</span></td>'; } },
           { k: 'p', label: 'From level', num: 1, v: function (r) { return r.k === 'High' ? r.a.from52h : r.a.from52l; }, td: function (r) { return fmtPctCell(r.k === 'High' ? r.a.from52h : r.a.from52l, 10); } }], nh, { sort: 'k', rowAttr: function (r) { return ' data-sym="' + esc(r.a.ys) + '"'; }, empty: 'None within 5%' }) + '</div>';
         var up = upcomingEvents(t.rows, 90);
@@ -1174,6 +1289,7 @@
   }
 
   function bindCommon(el) {
+    bindIndexTiles(el);
     $$('[data-id]', el).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-id')); }; });
     $$('[data-member]', el).forEach(function (n) { n.onclick = function () { setScope('folder', n.getAttribute('data-member')); }; });
     $$('[data-act="add"]', el).forEach(function (n) { n.onclick = chooseAddType; });
@@ -1238,7 +1354,7 @@
     else {
       if (isWide()) {
         h += '<div class="card wide">' + tableHtml('hold', [
-          { k: 'name', label: 'Holding', v: function (r) { return r.name.toLowerCase(); }, td: function (r) { return '<td class="nm"><b>' + esc(r.type === 'stock' ? r.h.symbol : r.name) + '</b>' + (r.type === 'stock' && r.h.position === 'short' ? ' <span class="badge short">SHORT</span>' : '') + (r.type === 'stock' ? priceTag(r.m.priceSource) : '') + '<small>' + esc(r.type === 'stock' ? r.name : (C.CLASS_LABEL[r.cls] || '')) + '</small></td>'; } },
+          { k: 'name', label: 'Holding', v: function (r) { return r.name.toLowerCase(); }, td: function (r) { return '<td class="nm"><b>' + esc(r.type === 'stock' ? C.stockLabel(r.h) : r.name) + '</b>' + (r.type === 'stock' && r.h.position === 'short' ? ' <span class="badge short">SHORT</span>' : '') + (r.type === 'stock' ? priceTag(r.m.priceSource) : '') + '<small>' + esc(r.type === 'stock' ? r.name : (C.CLASS_LABEL[r.cls] || '')) + '</small></td>'; } },
           { k: 'member', label: 'Folder', v: function (r) { return r.member; }, td: function (r) { return '<td class="pf">' + memberDot(r.memberId) + esc(r.member) + (r.h.source && r.h.source !== 'Manual' ? '<small>' + esc(r.h.source) + '</small>' : '') + '</td>'; } },
           { k: 'qty', label: 'Qty', num: 1, v: function (r) { return +(r.h.qty || r.h.units) || 0; }, td: function (r) { return '<td class="num">' + C.fmtNum(r.h.qty || r.h.units, 3) + '</td>'; } },
           { k: 'avg', label: 'Avg cost', num: 1, v: function (r) { return +r.h.avgPrice || NaN; }, td: function (r) { return '<td class="num">' + (r.h.avgPrice ? C.fmtNum(r.h.avgPrice) : '—') + '</td>'; } },
@@ -1340,41 +1456,63 @@
     return false;
   }
   // Called by native back button. Return true when handled.
-  // Back-button behaviour (Settings > Appearance & behaviour):
-  //  'smart'   - back closes popups, then returns to the previous screen; exits only from the Home dashboard (default)
-  //  'confirm' - like smart, but on Home you press back twice to exit
-  //  'exit'    - back closes popups, otherwise exits from any screen (old behaviour)
-  //  'ask'     - like smart, but on Home asks "Exit app?" before leaving (default)
-  function backMode() { return S.settings.backMode || 'ask'; }
-  var exitAsking = false;
+  // Back button (v2.4.0, enforced): back closes popups / the menu, leaves a person or folder view, returns to the
+  // previous screen, and on the Home dashboard ALWAYS asks "Exit Dugar Portfolio?" with Yes / No.
+  // The older 2.1–2.3 choices (exit from Home without asking, press twice, always exit) are retired: every saved
+  // backMode is treated as 'ask'. The same dialog is used by Menu › Exit app.
+  function backMode() { return 'ask'; }
+  var exitAsking = false, nativeExitUntil = 0;
+  // Clear two-button Yes / No dialog. Tapping outside or pressing back = No.
+  function yesNo(title, msg, yesLabel, noLabel, cb) {
+    var bg = document.createElement('div'); bg.className = 'modal-bg yn-bg';
+    bg.innerHTML = '<div class="modal yn" role="alertdialog" aria-modal="true" aria-labelledby="ynT"><img class="yn-ic" src="icons/icon-192.png" alt=""><h3 id="ynT">' + esc(title) + '</h3>' + (msg ? '<p class="muted">' + esc(msg) + '</p>' : '') +
+      '<div class="yn-btns"><button type="button" class="btn ghost" data-yn="0">' + esc(noLabel || 'No') + '</button><button type="button" class="btn danger" data-yn="1">' + esc(yesLabel || 'Yes') + '</button></div></div>';
+    document.body.appendChild(bg);
+    var done = false;
+    var entry = { modal: true, close: function () { bg.remove(); syncBodyLock(); }, onClose: function () { finish(false, true); } };
+    function finish(v, viaBack) {
+      if (done) return; done = true;
+      if (!viaBack) { var i = sheetStack.indexOf(entry); if (i >= 0) sheetStack.splice(i, 1); bg.remove(); syncBodyLock(); }
+      cb(v);
+    }
+    sheetStack.push(entry); syncBodyLock();
+    bg.onclick = function (e) { if (e.target === bg) finish(false); };
+    $$('[data-yn]', bg).forEach(function (b) { b.onclick = function () { finish(b.getAttribute('data-yn') === '1'); }; });
+    var no = $('[data-yn="0"]', bg); if (no) try { no.focus(); } catch (e) { }
+  }
   function askExit() {
     if (exitAsking) return; exitAsking = true;
-    picker('Exit Dugar Portfolio?', [{ label: '🚪 Yes, exit', value: 'exit' }, { label: 'No, stay', value: '' }], function (v) {
+    yesNo('Exit Dugar Portfolio?', '', 'Yes, exit', 'No, stay', function (yes) {
       exitAsking = false;
-      if (v === 'exit') { exitArmedUntil = Date.now() + 3000; if (backGuard) { backGuard = false; ignorePop++; history.back(); } setTimeout(function () { history.back(); try { window.close(); } catch (e) { } }, 60); }
-      else syncBackGuardSoon();
+      if (yes) doExit(); else syncBackGuardSoon();
     });
   }
-  function canGoBack() {
-    if (sheetStack.length || document.body.classList.contains('drawer-open')) return true;
-    var m = backMode(); if (m === 'exit') return false;
-    if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'analysis')) return true;
-    if (tab !== 'dashboard') return true;
-    return m === 'confirm' || m === 'ask';
+  function doExit() {
+    if (NATIVE_BACK) {
+      if (Bridge.exitApp) { Bridge.exitApp(); return; }
+      nativeExitUntil = Date.now() + 3000; toast('Press back once more to close'); return;
+    }
+    // web / installed PWA: drop our guard entry, then step out of the app's history (closes a standalone PWA)
+    exitArmedUntil = Date.now() + 4000;
+    if (backGuard) { backGuard = false; ignorePop++; history.back(); }
+    setTimeout(function () { try { history.back(); } catch (e) { } try { window.close(); } catch (e) { } }, 80);
   }
+  function atHomeScreen() {
+    return !sheetStack.length && !document.body.classList.contains('drawer-open') && !(isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'analysis')) && tab === 'dashboard';
+  }
+  // there is always something for back to do inside the app: at worst, show the exit question
+  function canGoBack() { return true; }
   window.__onBack = function () {
-    if (sheetStack.length) { closeTop(); exitAsking = false; return true; }
+    if (sheetStack.length) { closeTop(); return true; }
     if (document.body.classList.contains('drawer-open')) { closeDrawer(); return true; }
-    if (backMode() === 'exit') return false;
     if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'analysis')) { setScope('', ''); return true; }
     if (tab !== 'dashboard') {
       var prev = tabHist.pop(); while (prev && prev === tab) prev = tabHist.pop();
       setTab(prev || 'dashboard', true); return true;
     }
-    if (NATIVE_BACK && backMode() === 'ask') { if (!exitAsking) { askNativeExit(); return true; } return false; }
-    return false;
+    if (NATIVE_BACK && Date.now() < nativeExitUntil) return false; // user already said Yes
+    askExit(); return true;
   };
-  function askNativeExit() { exitAsking = true; picker('Exit Dugar Portfolio?', [{ label: '🚪 Yes, exit', value: 'exit' }, { label: 'No, stay', value: '' }], function (v) { if (v === 'exit') { if (window.Bridge && Bridge.exitApp) Bridge.exitApp(); else { exitAsking = true; window.history.back(); } } else exitAsking = false; }); }
   // Web / installed PWA: the phone's back button walks browser history. Keep exactly one "guard" entry
   // while there is somewhere to go back to inside the app, so back never leaves the app by accident;
   // on the Home dashboard the guard is removed and one back press exits.
@@ -1391,12 +1529,8 @@
     window.addEventListener('popstate', function () {
       if (ignorePop) { ignorePop--; return; }
       backGuard = false;
-      var atHome = !sheetStack.length && !document.body.classList.contains('drawer-open') && !(isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'reports' || tab === 'analysis')) && tab === 'dashboard';
-      if (backMode() === 'ask' && atHome) { if (exitAsking) { closeTop(); exitAsking = false; } else askExit(); setTimeout(syncBackGuard, 80); return; }
-      if (backMode() === 'confirm' && atHome) {
-        exitArmedUntil = Date.now() + 2200; toast('Press back again to exit');
-        setTimeout(syncBackGuard, 2300); return;
-      }
+      if (Date.now() < exitArmedUntil) return; // leaving after "Yes, exit"
+      if (atHomeScreen()) { askExit(); setTimeout(syncBackGuard, 80); return; }
       window.__onBack(); syncBackGuard();
     });
     // popups, drawer and dialogs open / close through many paths: watch the DOM instead of patching each one
@@ -1405,6 +1539,11 @@
       mo.observe(document.body, { childList: true, attributes: true, attributeFilter: ['class'] });
       var sh = $('#sheets'); if (sh) mo.observe(sh, { childList: true });
     }
+    // Chrome / Android skip history entries added before the user has touched the page, so a guard pushed at
+    // start-up may not catch the first back press. Re-arm it on every touch / key press (cheap: no-op when present).
+    ['pointerdown', 'touchstart', 'keydown'].forEach(function (ev) {
+      document.addEventListener(ev, function () { if (!backGuard) syncBackGuard(); }, { capture: true, passive: true });
+    });
     syncBackGuard();
   }
 
@@ -1475,7 +1614,8 @@
       var named = g.type === 'stock' ? (pick(function (r) { return !/^\d{6}$/.test(C.cleanSymbol(r.h.symbol)) && (r.h.exchange || 'NSE') === 'NSE'; }) || pick(function (r) { return !/^\d{6}$/.test(C.cleanSymbol(r.h.symbol)); }) || rep) : rep;
       g.rep = rep; g.repId = rep.id;
       g.symbol = g.type === 'stock' ? named.h.symbol : '';
-      g.name = (named.h.name && !/\((bse|nse)\)/i.test(named.h.name)) ? named.h.name : (g.rows.map(function (r) { return r.h.name; }).filter(function (n) { return n && !/\((bse|nse)\)/i.test(n); }).sort(function (a, b) { return b.length - a.length; })[0] || named.name);
+      g.label = g.type === 'stock' ? (g.rows.map(function (r) { return C.stockLabel(r.h); }).filter(function (l) { return !C.isCodeLike(l); })[0] || C.stockLabel(named.h)) : '';
+      g.name = (named.h.name && !C.isCodeLike(named.h.name) && !/\((bse|nse)\)/i.test(named.h.name)) ? named.h.name : (g.rows.map(function (r) { return r.type === 'stock' ? C.stockName(r.h) : r.h.name; }).filter(function (n) { return n && !C.isCodeLike(n) && !/\((bse|nse)\)/i.test(n); }).sort(function (a, b) { return b.length - a.length; })[0] || named.name);
       g.ys = g.type === 'stock' ? C.yahooSymbol(rep.h.symbol, rep.h.exchange) : '';
       g.quote = g.type === 'stock' ? CACHE.quotes[g.ys] : CACHE.navs[rep.h.schemeCode];
       g.price = rep.m.price; g.hasPrice = rep.m.hasPrice; g.priceSource = rep.m.priceSource;
@@ -1486,7 +1626,7 @@
       var ex = {}; g.rows.forEach(function (r) { if (r.type === 'stock') ex[(r.h.exchange || (/^\d{6}$/.test(C.cleanSymbol(r.h.symbol)) ? 'BSE' : 'NSE'))] = 1; });
       g.exchanges = Object.keys(ex).sort().reverse();
       g.isin = (g.rows.filter(function (r) { return r.h.isin; })[0] || { h: {} }).h.isin || '';
-      g.searchText = (g.symbol + ' ' + g.name + ' ' + g.rows.map(function (r) { return r.h.symbol || ''; }).join(' ')).toLowerCase();
+      g.searchText = (g.symbol + ' ' + (g.label || '') + ' ' + g.name + ' ' + (g.isin || '') + ' ' + g.rows.map(function (r) { return r.h.symbol || ''; }).join(' ')).toLowerCase();
     });
     return list;
   }
@@ -1502,7 +1642,7 @@
   }
   function sortGroups(list) {
     var key = S.settings.sort, d = S.settings.sortDir === 'asc' ? 1 : -1;
-    var get = { name: function (g) { return (g.symbol || g.name).toLowerCase(); }, value: function (g) { return g.value; }, invested: function (g) { return g.invested; }, pnl: function (g) { return g.pnl; }, pnlPct: function (g) { return g.pnlPct; }, day: function (g) { return g.day; }, dayPct: function (g) { return isFinite(g.dayPct) ? g.dayPct : -1e9; }, member: function (g) { return g.persons.length * 1000 + g.folders.length; }, type: function (g) { return g.type + '\u0000' + (g.symbol || g.name).toLowerCase(); } }[key] || function (g) { return g.value; };
+    var get = { name: function (g) { return (g.label || g.symbol || g.name).toLowerCase(); }, value: function (g) { return g.value; }, invested: function (g) { return g.invested; }, pnl: function (g) { return g.pnl; }, pnlPct: function (g) { return g.pnlPct; }, day: function (g) { return g.day; }, dayPct: function (g) { return isFinite(g.dayPct) ? g.dayPct : -1e9; }, member: function (g) { return g.persons.length * 1000 + g.folders.length; }, type: function (g) { return g.type + '\u0000' + (g.symbol || g.name).toLowerCase(); } }[key] || function (g) { return g.value; };
     return list.slice().sort(function (a, b) { var x = get(a), y = get(b); return x < y ? -d : (x > y ? d : 0); });
   }
   function renderCombined(t) {
@@ -1526,7 +1666,7 @@
     if (!groups.length) return h + '<div class="card empty"><div class="em">📭</div>' + (holdFilter.cls === 'fd' || holdFilter.cls === 'others' ? 'The combined view covers stocks and mutual funds. Switch to List for FDs and other assets.' : 'No stocks or funds match these filters.') + '</div>';
     if (isWide()) {
       h += '<div class="card wide">' + tableHtml('comb', [
-        { k: 'name', label: 'Stock / fund', v: function (g) { return (g.symbol || g.name).toLowerCase(); }, td: function (g) { return '<td class="nm"><b>' + esc(g.type === 'stock' ? g.symbol : g.name) + '</b>' + (g.shortQty ? ' <span class="badge short">SHORT</span>' : '') + (g.type === 'stock' ? priceTag(g.priceSource) : '') + '<small>' + esc(g.type === 'stock' ? g.name : 'Mutual fund · ' + (g.rep.h.schemeCode || '')) + '</small></td>'; } },
+        { k: 'name', label: 'Stock / fund', v: function (g) { return (g.label || g.symbol || g.name).toLowerCase(); }, td: function (g) { return '<td class="nm"><b>' + esc(g.type === 'stock' ? (g.label || g.symbol) : g.name) + '</b>' + (g.shortQty ? ' <span class="badge short">SHORT</span>' : '') + (g.type === 'stock' ? priceTag(g.priceSource) : '') + '<small>' + esc(g.type === 'stock' ? g.name : 'Mutual fund · ' + (g.rep.h.schemeCode || '')) + '</small></td>'; } },
         { k: 'holders', label: 'Held by', v: function (g) { return g.persons.length * 1000 + g.folders.length; }, td: function (g) { return '<td class="pf"><span class="pdots">' + personDots(g) + '</span>' + g.persons.length + (g.persons.length === 1 ? ' person' : ' people') + '<small>' + g.folders.length + (g.folders.length === 1 ? ' folder' : ' folders') + '</small></td>'; } },
         { k: 'qty', label: 'Qty', num: 1, v: function (g) { return g.longQty - g.shortQty; }, td: function (g) { return '<td class="num"><b>' + groupQtyHtml(g) + '</b></td>'; } },
         { k: 'avg', label: 'Avg cost', num: 1, v: function (g) { return g.avg; }, td: function (g) { return '<td class="num">' + (isFinite(g.avg) ? C.fmtNum(g.avg, g.type === 'mf' ? 4 : 2) : (isFinite(g.shortAvg) ? C.fmtNum(g.shortAvg) + '<small>sell</small>' : '—')) + '</td>'; } },
@@ -1541,7 +1681,7 @@
       h += '<div class="card" style="padding:4px 14px">' + groups.map(function (g) {
         var sub2 = (g.longQty || !g.shortQty ? C.fmtNum(g.longQty, g.type === 'mf' ? 3 : 4) + ' ' + qtyUnit(g) : '') + (g.shortQty ? ' <span class="badge short">SHORT ' + C.fmtNum(g.shortQty, 4) + '</span>' : '') + (isFinite(g.avg) ? ' · avg ' + C.fmtINR(g.avg, g.type === 'mf' ? 2 : 2) : '') + (g.hasPrice ? ' · ' + (g.type === 'mf' ? 'NAV ' + C.fmtNum(g.price, 2) : C.fmtINR(g.price) + ' ' + srcTag(g.quote)) : '');
         return '<div class="list-item cg" data-hid="' + esc(g.repId) + '"><div class="avatar" style="background:' + (CLASS_COLOR[g.type] || '#999') + '22;font-size:18px">' + (CLASS_ICON[g.type] || '💼') + '</div>' +
-          '<div class="grow"><div class="li-title">' + esc(g.type === 'stock' ? g.symbol : g.name) + (g.type === 'stock' ? priceTag(g.priceSource) : '') + '</div>' +
+          '<div class="grow"><div class="li-title">' + esc(g.type === 'stock' ? (g.label || g.symbol) : g.name) + (g.type === 'stock' ? priceTag(g.priceSource) : '') + '</div>' +
           (g.type === 'stock' ? '<div class="li-sub">' + esc(g.name) + '</div>' : '') +
           '<div class="li-sub">' + sub2 + '</div>' +
           '<div class="li-sub cg-holders"><span class="pdots">' + personDots(g) + '</span>' + holdersText(g) + (isFinite(g.dayPct) ? ' · <span class="' + cls(g.dayPct) + '">' + C.fmtPct(g.dayPct) + ' today</span>' : '') + '</div></div>' +
@@ -1602,7 +1742,7 @@
   function holdersHtml(g, useScope) {
     var isMf = g.type === 'mf', unit = isMf ? 'units' : 'shares', dec = isMf ? 3 : 4;
     var q = g.quote || {};
-    var x = '<div class="card gs-head"><div class="muted small">' + (isMf ? 'Scheme ' + esc(g.rep.h.schemeCode || '—') : esc(g.symbol) + ' · ' + esc(g.exchanges.join(' + '))) + (g.isin ? ' · ISIN ' + esc(g.isin) : '') + ' · ' + esc(useScope ? scopeName() : 'Whole family') + '</div>';
+    var x = '<div class="card gs-head"><div class="muted small">' + (isMf ? 'Scheme ' + esc(g.rep.h.schemeCode || '—') : esc(g.label || g.symbol) + ' · ' + esc(g.exchanges.join(' + '))) + (g.isin ? ' · ISIN ' + esc(g.isin) : '') + ' · ' + esc(useScope ? scopeName() : 'Whole family') + '</div>';
     x += '<div class="gs-total"><b>' + C.fmtNum(g.longQty, dec) + '</b> <span>' + unit + (g.shortQty ? ' long' : '') + '</span>';
     if (g.shortQty) x += ' <span class="badge short">SHORT ' + C.fmtNum(g.shortQty, dec) + '</span> <span class="muted small">net ' + C.fmtNum(g.longQty - g.shortQty, dec) + '</span>';
     x += '</div><div class="gs-held"><span class="pdots">' + personDots(g) + '</span>held by ' + holdersText(g) + '</div>';
@@ -1680,7 +1820,7 @@
 
   // ---------------- stock detail ----------------
   function openStockDetail(h) {
-    openSheet(h.name || h.symbol, function (body, entry) { stockDetailInto(body, entry, h, {}); });
+    openSheet(C.stockName(h) || h.symbol, function (body, entry) { stockDetailInto(body, entry, h, {}); });
   }
   // o.group: shown inside the combined stock sheet (hides the single-folder position card and edit / delete)
   function stockDetailInto(body, entry, h, o) {
@@ -1819,7 +1959,7 @@
   }
 
   function deleteHolding(h) {
-    confirmBox('Delete "' + (h.name || h.symbol || h.bank) + '"?', function () {
+    confirmBox('Delete "' + ((h.type === 'stock' ? C.stockName(h) : h.name) || h.symbol || h.bank) + '"?', function () {
       S.holdings = S.holdings.filter(function (x) { return x.id !== h.id; }); save();
       while (sheetStack.length) closeTop();
       toast('Deleted'); render(true);
@@ -2041,7 +2181,7 @@
     list.sort(function (a, b) { return stocks[b.symbol].v - stocks[a.symbol].v; });
     var chipList = list.slice(0, 20); if (newsFilter !== 'all' && newsFilter !== 'market' && chipList.every(function (h) { return h.symbol !== newsFilter; })) { var cur = list.filter(function (h) { return h.symbol === newsFilter; })[0]; if (cur) chipList.push(cur); }
     var x = '<div class="chips"><button class="chip' + (newsFilter === 'all' ? ' on' : '') + '" data-nf="all">My top holdings</button><button class="chip' + (newsFilter === 'market' ? ' on' : '') + '" data-nf="market">Market</button>';
-    chipList.forEach(function (h) { x += '<button class="chip' + (newsFilter === h.symbol ? ' on' : '') + '" data-nf="' + esc(h.symbol) + '">' + esc(h.symbol) + '</button>'; });
+    chipList.forEach(function (h) { x += '<button class="chip' + (newsFilter === h.symbol ? ' on' : '') + '" data-nf="' + esc(h.symbol) + '">' + esc(C.stockLabel(h)) + '</button>'; });
     var twoCol = isWide() && newsFilter === 'all';
     x += '</div>' + (twoCol ? '<div class="rp-2"><div class="card"><h3>📰 News on your top 20 holdings (by value)</h3><div id="newsBox"><div class="muted small">Loading news…</div></div></div><div class="card"><h3>🌐 Market news</h3><div id="mktBox"><div class="muted small">Loading…</div></div></div></div>' : '<div class="card" id="newsBox"><div class="muted small">Loading news…</div></div>') + '<p class="hint">Headlines from Google News' + (WEB ? ' (Yahoo Finance when unavailable)' : '') + '. Tap to open' + (WEB ? ' in a new tab' : ' in your browser') + '.</p>';
     el.innerHTML = x;
@@ -2329,7 +2469,7 @@
       ['brokers', '🏦', 'Brokers, banks & accounts', 'Fix which broker / bank each account is with · add new ones'],
       ['prices', '⚡', 'Live prices & data sources', S.settings.liveExchange ? 'NSE / BSE first, Yahoo fallback' : 'Yahoo only (~15 min delayed)'],
       ['security', '🔒', 'Security & app PIN', S.settings.pin ? 'PIN on · required for profiles' : 'No PIN set'],
-      ['appearance', '🎨', 'Appearance & behaviour', themeInfo(S.settings.theme)[1] + ' theme · back: ' + ({ ask: 'asks before exit on Home', smart: 'exit from Home only', confirm: 'press twice on Home', exit: 'always exit' })[backMode()] + (S.settings.autoRefresh ? ' · auto-refresh on' : '')],
+      ['appearance', '🎨', 'Appearance & behaviour', layoutInfo(S.settings.layout)[1] + ' layout · ' + themeInfo(S.settings.theme)[1] + ' theme · asks before exit' + (S.settings.autoRefresh ? ' · auto-refresh on' : '')],
       ['reminders', '⏰', 'FD maturity reminders', remCfg().on ? remCfg().days.map(function (d) { return d ? d + ' d' : 'same day'; }).join(', ') + ' before' + (remCfg().notify ? ' · notifications on' : '') : 'Off'],
       ['update', '🔄', 'Check for updates', updateInfo ? 'Version ' + updateInfo.version + ' available · tap to update' : 'Installed ' + APP_VERSION],
       ['backup', '💾', 'Backup & restore', 'JSON backup incl. profiles; documents optional'],
@@ -2369,18 +2509,19 @@
     openSheet('Appearance & behaviour', function (body) {
       function draw() {
         var cur = S.settings.theme || 'auto';
-        var x = '<div class="field"><label>Theme</label><div class="theme-grid" id="themeSeg">' + THEMES.map(function (t) {
+        var x = '<div class="field"><label>Layout</label><div class="layout-grid" id="layoutSeg">' + LAYOUTS.map(function (l) {
+          return '<button type="button" data-v="' + l[0] + '" class="opt-card layout-opt' + (layoutName() === l[0] ? ' on' : '') + '"><span class="lo-prev lo-' + l[0] + '"><i></i><i></i><i></i><i></i></span><b>' + esc(l[1]) + '</b><small>' + esc(l[2]) + '</small></button>';
+        }).join('') + '</div><div class="hint">Changes how screens are arranged. Colours come from the theme below.</div></div>';
+        x += '<div class="field"><label>Colour theme</label><div class="theme-grid" id="themeSeg">' + THEMES.map(function (t) {
           var sw = t[4];
           return '<button type="button" data-v="' + t[0] + '" class="theme-opt' + (cur === t[0] ? ' on' : '') + '"><span class="th-prev" style="background:' + sw[0] + '"><i style="background:linear-gradient(135deg,' + sw[1] + ',' + sw[2] + ')"></i></span><span>' + esc(t[1]) + '</span></button>';
         }).join('') + '</div></div>';
-        x += '<div class="field"><label>Back button</label><div class="opts-list" id="backSeg">' + [['ask', 'Go back, ask before exiting on Home', 'Back closes popups and returns to the previous screen. On the Home dashboard it asks “Exit app?” first.'], ['smart', 'Go back, exit only from Home', 'Back closes popups and returns to the previous screen. Exits only on the Home dashboard.'], ['confirm', 'Press back twice on Home to exit', 'Same as above, but on Home you press back twice (avoids accidental exits).'], ['exit', 'Always exit', 'Back closes popups, otherwise leaves the app from any screen.']].map(function (o) {
-          return '<button type="button" data-v="' + o[0] + '" class="opt-card' + (backMode() === o[0] ? ' on' : '') + '"><b>' + o[1] + '</b><small>' + o[2] + '</small></button>';
-        }).join('') + '</div></div>';
+        x += '<div class="field"><label>Back button</label><div class="card soft yn-note">🚪 Back closes popups and returns to the previous screen. On the Home dashboard it always asks <b>“Exit Dugar Portfolio?”</b> with <b>Yes</b> / <b>No</b> (also in the installed app). Menu › Exit app asks the same.</div></div>';
         x += '<div class="field"><label>Advances / declines view</label><div class="seg" id="brView"><button type="button" data-v="heat" class="' + (breadthView() === 'heat' ? 'on' : '') + '">🔥 Heatmap</button><button type="button" data-v="table" class="' + (breadthView() === 'table' ? 'on' : '') + '">📋 Column list</button></div><div class="hint">What you see when you tap the Advances / declines tile on the dashboard.</div></div>';
         x += '<div class="row between toggle-row"><div><b>Auto-refresh prices</b><div class="hint">' + (WEB ? 'Every 5 min' : 'Every 60 s') + ' during NSE hours (9:15–15:30 IST, Mon–Fri)</div></div><label class="switch"><input type="checkbox" id="autoRf"' + (S.settings.autoRefresh ? ' checked' : '') + '><span></span></label></div>';
         body.innerHTML = x;
         $$('#themeSeg button', body).forEach(function (b) { b.onclick = function () { S.settings.theme = b.getAttribute('data-v'); save(); applyTheme(); draw(); }; });
-        $$('#backSeg button', body).forEach(function (b) { b.onclick = function () { S.settings.backMode = b.getAttribute('data-v'); save(); draw(); syncBackGuard(); }; });
+        $$('#layoutSeg button', body).forEach(function (b) { b.onclick = function () { S.settings.layout = b.getAttribute('data-v'); save(); applyLayout(); draw(); render(true); toast(layoutInfo(S.settings.layout)[1] + ' layout'); }; });
         $$('#brView button', body).forEach(function (b) { b.onclick = function () { S.settings.breadthView = b.getAttribute('data-v'); save(); draw(); }; });
         $('#autoRf', body).onchange = function () { S.settings.autoRefresh = this.checked; save(); };
       }
@@ -2677,7 +2818,7 @@
   // ---------------- drawer (hamburger menu) + scope ----------------
   function openDrawer() { document.body.classList.add('drawer-open'); $('#menuBtn').setAttribute('aria-expanded', 'true'); renderDrawerScope(); }
   function closeDrawer() { document.body.classList.remove('drawer-open'); $('#menuBtn').setAttribute('aria-expanded', 'false'); }
-  function drawerIsOverlay() { return !isWide(); }
+  function drawerIsOverlay() { return !isWide() || isGridLayout(); }
   function renderDrawerScope() {
     var box = $('#drawerScope'); if (!box) return;
     var withFolders = (S.persons || []).filter(function (p) { return personFolders(p.id).length; });
@@ -3538,10 +3679,11 @@
       x += '<div class="card"><h3>By value</h3>' + barsHtml(items.map(function (it) { return { label: it.label, value: it.value, color: it.color, sub: (it.value / (eqTot || 1) * 100).toFixed(1) + '%' }; })) + '</div>';
       x += '<div class="card span2"><h3>Details <span class="muted small">tap a ' + (anSec === 'sector' ? 'sector' : 'industry') + '</span></h3>' + groups.map(function (g) {
         return '<details class="dv-row"><summary><div class="grow"><div class="li-title">' + esc(g.name) + ' <span class="muted small">' + g.items.length + ' stock' + (g.items.length === 1 ? '' : 's') + '</span></div><div class="li-sub"><span class="' + cls(g.pnl) + '">P&amp;L ' + moneyS(g.pnl) + '</span> · <span class="' + cls(g.day) + '">today ' + moneyS(g.day) + '</span></div></div><div class="li-right"><b>' + C.fmtShort(g.value) + '</b><span class="muted">' + (g.value / (eqTot || 1) * 100).toFixed(1) + '%</span></div></summary><div class="dv-detail">' +
-          g.items.map(function (a) { var s = sectorOf(a.ys, a.symbol); return '<div class="dv-ev" data-sym="' + esc(a.ys) + '"><span><b>' + esc(a.symbol) + '</b>' + (anSec === 'sector' && s && s.industry ? ' <small class="muted">' + esc(s.industry) + '</small>' : '') + '</span><span class="' + cls(a.dayPct) + '">' + (isFinite(a.dayPct) ? C.fmtPct(a.dayPct) : '') + '</span><b>' + C.fmtShort(a.value) + '</b></div>'; }).join('') +
+          g.items.map(function (a) { var s = sectorOf(a.ys, a.symbol); return '<div class="dv-ev" data-sym="' + esc(a.ys) + '"><span><b>' + esc(a.label || a.symbol) + '</b>' + (anSec === 'sector' && s && s.industry ? ' <small class="muted">' + esc(s.industry) + '</small>' : '') + '</span><span class="' + cls(a.dayPct) + '">' + (isFinite(a.dayPct) ? C.fmtPct(a.dayPct) : '') + '</span><b>' + C.fmtShort(a.value) + '</b></div>'; }).join('') +
           '<button type="button" class="btn ghost sm" data-setsec="' + esc(g.name) + '">✏️ Set sector for a stock</button></div></details>';
       }).join('') + '</div></div>';
       if (unc) x += '<p class="hint">' + unc.items.length + ' stock(s) have no sector from Yahoo yet. Use “Set sector for a stock” to classify them yourself.</p>';
+      if (anSec === 'sector') { x += indicesCard(); loadIndices(); after.push(function () { bindIndexTiles(el); }); }
       after.push(function () {
         var c = $('#anDonut', el); if (c) Charts.donut(c, items, { size: 130 });
         $$('[data-setsec]', el).forEach(function (b) { b.onclick = function () { setSectorFlow(agg); }; });
@@ -3551,7 +3693,7 @@
       var top = function (n) { return w.slice(0, n).reduce(function (s, v) { return s + v; }, 0) * 100; };
       var hhi = w.reduce(function (s, v) { return s + v * v; }, 0), eff = hhi ? 1 / hhi : 0;
       x += '<div class="kpis"><div class="kpi k1"><small>Stocks</small><b>' + agg.length + '</b><span>' + esc(scopeName()) + '</span></div><div class="kpi k2"><small>Top 5 weight</small><b>' + top(5).toFixed(1) + '%</b><span>of stock value</span></div><div class="kpi k3"><small>Top 10 weight</small><b>' + top(10).toFixed(1) + '%</b><span>of stock value</span></div><div class="kpi k4"><small>Effective no. of stocks</small><b>' + eff.toFixed(1) + '</b><span>diversification (1/HHI)</span></div></div>';
-      x += '<div class="card"><h3>Biggest positions</h3>' + barsHtml(agg.slice(0, 15).map(function (a, i) { return { label: a.symbol, value: a.value, color: (a.value / (eqTot || 1)) > 0.1 ? 'var(--loss)' : Charts.PALETTE[i % Charts.PALETTE.length], sub: (a.value / (eqTot || 1) * 100).toFixed(1) + '%', attr: ' data-sym="' + esc(a.ys) + '"' }; })) + '<p class="hint">Red bars: a single stock above 10% of your stock portfolio.</p></div>';
+      x += '<div class="card"><h3>Biggest positions</h3>' + barsHtml(agg.slice(0, 15).map(function (a, i) { return { label: a.label || a.symbol, value: a.value, color: (a.value / (eqTot || 1)) > 0.1 ? 'var(--loss)' : Charts.PALETTE[i % Charts.PALETTE.length], sub: (a.value / (eqTot || 1) * 100).toFixed(1) + '%', attr: ' data-sym="' + esc(a.ys) + '"' }; })) + '<p class="hint">Red bars: a single stock above 10% of your stock portfolio.</p></div>';
       var gs = groupStocks(agg, 'sector').filter(function (g) { return g.name !== 'Unclassified'; });
       if (gs[0]) x += '<div class="card soft">Largest sector: <b>' + esc(gs[0].name) + '</b> at ' + (gs[0].value / (eqTot || 1) * 100).toFixed(1) + '% of stocks.</div>';
       ensureSectors();
@@ -3606,7 +3748,7 @@
     after.forEach(function (f) { f(); });
   }
   function setSectorFlow(agg) {
-    picker('Which stock?', agg.map(function (a) { var s = sectorOf(a.ys, a.symbol); return { label: a.symbol, sub: s ? s.sector + (s.manual ? ' (set by you)' : '') : 'Unclassified', value: a.symbol }; }), function (sym) {
+    picker('Which stock?', agg.map(function (a) { var s = sectorOf(a.ys, a.symbol); return { label: a.label || a.symbol, sub: s ? s.sector + (s.manual ? ' (set by you)' : '') : 'Unclassified', value: a.symbol }; }), function (sym) {
       var known = {}; Object.keys(CACHE.sectors || {}).forEach(function (k) { var s = CACHE.sectors[k].sector; if (s) known[s] = 1; });
       ['Financial Services', 'Technology', 'Energy', 'Consumer Defensive', 'Consumer Cyclical', 'Healthcare', 'Industrials', 'Basic Materials', 'Utilities', 'Real Estate', 'Communication Services'].forEach(function (s) { known[s] = 1; });
       picker('Sector for ' + sym, Object.keys(known).sort().map(function (s) { return { label: s, value: s }; }).concat([{ label: '↺ Use Yahoo’s sector', value: '__clear' }]), function (sec) {
@@ -3772,7 +3914,10 @@
 
   // ---------------- boot ----------------
   function boot() {
-    load(); applyTheme();
+    load(); applyTheme(); applyLayout();
+    var sp = $('#splash'); if (sp) { sp.onclick = function () { hideSplash(true); }; }
+    $$('#bottomNav [data-bn]').forEach(function (b) { b.onclick = function () { var t = b.getAttribute('data-bn'); while (sheetStack.length) closeTop(); if (t === 'menu') { if (document.body.classList.contains('drawer-open')) closeDrawer(); else openDrawer(); return; } closeDrawer(); setTab(t); }; });
+    var dx = $('#drawerExit'); if (dx) dx.onclick = function () { closeDrawer(); askExit(); };
     if (S.settings.dashAlloc) dashAlloc = S.settings.dashAlloc;
     $$('#tabbar button').forEach(function (b) { b.onclick = function () { while (sheetStack.length) closeTop(); if (drawerIsOverlay()) closeDrawer(); setTab(b.getAttribute('data-tab')); }; });
     $('#menuBtn').onclick = function () { if (document.body.classList.contains('drawer-open')) closeDrawer(); else openDrawer(); };
@@ -3793,6 +3938,7 @@
     var qt = (location.search.match(/[?&]tab=(\w+)/) || [])[1];
     if (qt && /^(dashboard|holdings|reports|news|import|settings|family|analysis|profiles|docs)$/.test(qt)) tab = qt;
     setTab(tab); renderDrawerScope(); renderInstallTop();
+    hideSplash();
     setupBack();
     setTimeout(notifyDueFds, 2500);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) notifyDueFds(); });
@@ -3803,6 +3949,7 @@
     document.addEventListener('visibilitychange', function () { if (!document.hidden && Date.now() - (+(localStorage.getItem('fp_upd_check') || 0)) > 6 * 3600000) checkForUpdate(false); });
     var stale = !CACHE.lastRefresh || Date.now() - CACHE.lastRefresh > 60000;
     if (stale) refreshAll();
+    setTimeout(function () { resolveStockNames().catch(function () { }); }, 3000);
     setInterval(function () {
       updateHeader();
       if (S.settings.autoRefresh && C.isMarketOpen() && !document.hidden) refreshAll();

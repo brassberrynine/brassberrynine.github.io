@@ -49,7 +49,7 @@
       if (!a) {
         var q = (quotes || {})[ys] || {}, st = (stats || {})[ys] || {};
         a = by[ys] = {
-          ys: ys, symbol: r.h.symbol, exchange: r.h.exchange || 'NSE', name: r.name, qty: 0, invested: 0, value: 0, pnl: 0, dayChange: 0, cost: 0,
+          ys: ys, symbol: r.h.symbol, label: C.stockLabel(r.h), isin: r.h.isin || '', exchange: r.h.exchange || 'NSE', name: r.name, qty: 0, invested: 0, value: 0, pnl: 0, dayChange: 0, cost: 0,
           price: r.m.price, prevClose: r.m.prevClose, hasPrice: r.m.hasPrice, priceSource: r.m.priceSource,
           dayPct: r.m.hasPrice ? r.dayChangePct : NaN,
           dayHigh: q.dayHigh, dayLow: q.dayLow, volume: q.volume,
@@ -276,16 +276,16 @@
     var out = [], val = t.value || 1;
     var fmt = C.fmtShort;
     // concentration
-    R.biggest.forEach(function (a) { var w = a.value / val * 100; if (w > 15) out.push({ level: 'warn', icon: '⚖️', title: 'Concentration: ' + a.symbol + ' is ' + w.toFixed(1) + '% of ' + (opts.memberId || opts.memberIds ? 'this portfolio' : 'the family portfolio'), detail: 'A single stock above 15% adds concentration risk.', sym: a.ys }); });
+    R.biggest.forEach(function (a) { var w = a.value / val * 100; if (w > 15) out.push({ level: 'warn', icon: '⚖️', title: 'Concentration: ' + (a.label || a.symbol) + ' is ' + w.toFixed(1) + '% of ' + (opts.memberId || opts.memberIds ? 'this portfolio' : 'the family portfolio'), detail: 'A single stock above 15% adds concentration risk.', sym: a.ys }); });
     // big losers vs cost
     var deep = R.nonPerformers.filter(function (a) { return a.pnlPct <= -30; });
-    if (deep.length) out.push({ level: 'warn', icon: '📉', title: deep.length + ' stock' + (deep.length > 1 ? 's are' : ' is') + ' down more than 30% from cost', detail: deep.slice(0, 8).map(function (a) { return a.symbol + ' ' + C.fmtPct(a.pnlPct); }).join(', ') + (deep.length > 8 ? '…' : ''), list: deep.map(function (a) { return a.ys; }) });
-    if (R.near52l.length) out.push({ level: 'info', icon: '🔻', title: R.near52l.length + ' near their 52-week low (within 5%)', detail: R.near52l.slice(0, 8).map(function (a) { return a.symbol; }).join(', ') });
-    if (R.near52h.length) out.push({ level: 'good', icon: '🚀', title: R.near52h.length + ' near their 52-week high (within 5%)', detail: R.near52h.slice(0, 8).map(function (a) { return a.symbol; }).join(', ') });
+    if (deep.length) out.push({ level: 'warn', icon: '📉', title: deep.length + ' stock' + (deep.length > 1 ? 's are' : ' is') + ' down more than 30% from cost', detail: deep.slice(0, 8).map(function (a) { return (a.label || a.symbol) + ' ' + C.fmtPct(a.pnlPct); }).join(', ') + (deep.length > 8 ? '…' : ''), list: deep.map(function (a) { return a.ys; }) });
+    if (R.near52l.length) out.push({ level: 'info', icon: '🔻', title: R.near52l.length + ' near their 52-week low (within 5%)', detail: R.near52l.slice(0, 8).map(function (a) { return (a.label || a.symbol); }).join(', ') });
+    if (R.near52h.length) out.push({ level: 'good', icon: '🚀', title: R.near52h.length + ' near their 52-week high (within 5%)', detail: R.near52h.slice(0, 8).map(function (a) { return (a.label || a.symbol); }).join(', ') });
     // duplicates across portfolios
     if (!opts.memberId && !opts.memberIds) {
       var dup = R.stocks.filter(function (a) { return a.memberIds.length > 1; }).sort(function (a, b) { return b.memberIds.length - a.memberIds.length; });
-      if (dup.length) out.push({ level: 'info', icon: '🔁', title: dup.length + ' stocks are held in more than one portfolio', detail: dup.slice(0, 8).map(function (a) { return a.symbol + ' (' + a.memberIds.length + ')'; }).join(', ') + (dup.length > 8 ? '…' : '') });
+      if (dup.length) out.push({ level: 'info', icon: '🔁', title: dup.length + ' stocks are held in more than one portfolio', detail: dup.slice(0, 8).map(function (a) { return (a.label || a.symbol) + ' (' + a.memberIds.length + ')'; }).join(', ') + (dup.length > 8 ? '…' : '') });
     }
     // tiny positions
     var tiny = t.rows.filter(function (r) { return r.type === 'stock' && r.value > 0 && r.value < 5000 && r.h.position !== 'short'; });
