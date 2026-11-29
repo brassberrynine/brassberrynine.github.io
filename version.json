@@ -1,12 +1,10 @@
 {
-  "version": "2.3.0",
+  "version": "2.4.0",
   "notes": [
-    "Back on Home now asks: Exit Dugar Portfolio? Yes / No",
-    "Import asks whose holdings and which account every time, shows the name, PAN and client ID on the statement, then shows what changed before saving",
-    "Upstox holdings files read correctly (current qty, market rate); Mehta Equities PDF reports supported; photos, PDF, Excel, CSV, text accepted",
-    "Brokers, banks & accounts screen in Settings: set each account's broker or bank (ICICI Bank, Kotak, IFA Planet...) and add your own",
-    "Unlisted, delisted & zero-value shares get their own section in Holdings",
-    "Advances / declines: column list with LTP, previous close, % change and ₹ change",
-    "Dashboard allocation by sector, industry, person, broker, stocks vs funds vs FD and FD by bank"
+    "Stocks show the company name instead of an ISIN or number (e.g. NLC India instead of INE589A01014) in holdings, dashboard, advances / declines, heatmaps, reports and analysis; the ISIN stays as small detail",
+    "Market indices (Nifty 50, Sensex, Bank Nifty, sector indices…) shown as a colour heatmap: green / red by today's % change",
+    "Back on Home always asks: Exit Dugar Portfolio? Yes / No (also in the installed app); Menu › Exit app",
+    "Three layouts in Settings › Appearance: Classic, Compact and Cards / grid (big tiles with bottom navigation)",
+    "Dugar Family welcome screen when the app opens (tap to skip)"
   ]
 }
