@@ -137,7 +137,7 @@
   // FD calculator. Needs principal + start date + tenure; the rate comes from fd.rate, or is solved from the
   // receipt's maturity amount when the rate is missing. Compounding defaults to quarterly (Indian bank standard).
   function fdValue(fd, asOf) {
-    var P = +fd.principal || 0;
+    var P = pnum(fd.principal) || 0;
     var start = parseDate(fd.startDate);
     var mat = fdMaturityDate(fd);
     var now = asOf ? (asOf instanceof Date ? asOf : parseDate(asOf)) : new Date();
@@ -236,7 +236,10 @@
       sub = fmtNum(h.units, 3) + ' units';
     } else if (h.type === 'fd') {
       var f = fdValue(h, asOf);
-      m = { invested: +h.principal || 0, value: f.current, pnl: f.interestEarned, pnlPct: h.principal ? f.interestEarned / h.principal * 100 : 0, dayChange: 0, dayChangePct: 0, fd: f };
+      var fP = pnum(h.principal) || 0;
+      if (!isFinite(f.current)) f.current = fP;
+      if (!isFinite(f.interestEarned)) f.interestEarned = f.current - fP;
+      m = { invested: fP, value: f.current, pnl: f.interestEarned, pnlPct: fP ? f.interestEarned / fP * 100 : 0, dayChange: 0, dayChangePct: 0, fd: f };
       name = (h.bank || 'FD');
       sub = (+h.rate || 0) + '% · matures ' + fmtDate(f.maturityDate);
     } else {
@@ -253,13 +256,15 @@
     };
   }
 
+  // 2.6: view filter by asset class: 'stock' | 'mf' | 'fd' | 'other' (PPF, EPF, NPS, gold, bonds, property...)
+  function viewClass(h) { var t = h && h.type; return t === 'stock' || t === 'mf' || t === 'fd' ? t : 'other'; }
   function summarize(state, ctx, opts) {
     opts = opts || {};
     var c = { members: state.members, quotes: ctx.quotes || {}, navs: ctx.navs || {} };
     var idSet = null;
     if (opts.memberIds) { idSet = {}; opts.memberIds.forEach(function (id) { idSet[id] = 1; }); }
     var rows = (state.holdings || [])
-      .filter(function (h) { return (!opts.memberId || h.memberId === opts.memberId) && (!idSet || idSet[h.memberId]); })
+      .filter(function (h) { return (!opts.memberId || h.memberId === opts.memberId) && (!idSet || idSet[h.memberId]) && (!opts.cls || viewClass(h) === opts.cls); })
       .map(function (h) { return holdingRow(h, c, opts.asOf); });
     var t = { invested: 0, value: 0, pnl: 0, dayChange: 0, byClass: {}, byMember: {}, unpriced: 0, unpricedValue: 0, stale: 0, staleValue: 0, priced: 0 };
     rows.forEach(function (r) {
@@ -1182,7 +1187,7 @@
     detectDelimiter: detectDelimiter, parseCSV: parseCSV, mapHeader: mapHeader, findHeaderRow: findHeaderRow, autoMapping: autoMapping,
     tableToDrafts: tableToDrafts, tableAuto: tableAuto, parsePlainText: parsePlainText, pdfItemsToLines: pdfItemsToLines,
     cleanSymbol: cleanSymbol, guessType: guessType, FIELD_ALIASES: FIELD_ALIASES,
-    uid: uid, emptyState: emptyState, validateBackup: validateBackup, migrate: migrate, STATE_VERSION: STATE_VERSION,
+    uid: uid, viewClass: viewClass, emptyState: emptyState, validateBackup: validateBackup, migrate: migrate, STATE_VERSION: STATE_VERSION,
     detectSource: detectSource, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
     ENTITIES: ENTITIES, entityGuess: entityGuess, personKey: personKey, holdingKey: holdingKey, mergeDrafts: mergeDrafts, snapshotDiff: snapshotDiff,
     parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, parseIstStamp: parseIstStamp,

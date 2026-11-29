@@ -919,3 +919,113 @@ body.layout-compact .mh-name { font-size: 20px; }
 }
 @media (min-width: 1000px) and (max-width: 1250px) { .dgrid, body.layout-grid .dgrid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
 .hero .ret3 small { display: block; }
+
+/* ===================================================================
+ * 2.6.0 designer themes (Settings > Appearance). "Classic" = the original look.
+ *   neon        Neon pulse     dark slate-violet, magenta > purple gradients, glowing ring charts
+ *   dial        Midnight dial  deep navy glass, orange > pink accents, glowing sliders / bars
+ *   violet      Violet night   charcoal-violet cards, blue > violet gradients, pill FAB style buttons
+ *   softindigo  Soft indigo    light lavender, soft neumorphic cards, indigo gradient panels
+ * =================================================================== */
+html[data-theme="neon"] {
+  --bg: #262537; --card: #302f45; --card2: #3a3952; --text: #f3f1fb; --muted: #a29fc0; --line: #44425e;
+  --accent: #e040d0; --accent2: #7c3aed; --gain: #4ade80; --loss: #ff5c8a; --warn: #fbbf24;
+  --radius: 20px; --shadow: 0 10px 28px rgba(8, 6, 20, .35);
+  --grad: linear-gradient(135deg, #f43fc6 0%, #b03df0 50%, #7c3aed 100%);
+  --grad-warm: linear-gradient(90deg, #fbbf24, #f43fc6 60%, #a855f7);
+  --head-grad: linear-gradient(90deg, #ff5fd2, #b77bff);
+  --glow-c: rgba(224, 64, 208, .55); --chart-glow: 10; --donut: ring; --ring-track: #3d3b56;
+}
+html[data-theme="dial"] {
+  --bg: #0b0a24; --card: #17163a; --card2: #221f4e; --text: #eef0ff; --muted: #8f90c2; --line: #2b2960;
+  --accent: #ff6b3d; --accent2: #e2448f; --gain: #34d399; --loss: #ff5d73; --warn: #ffb547;
+  --radius: 22px; --shadow: 0 12px 30px rgba(0, 0, 0, .45), inset 0 1px 0 rgba(255, 255, 255, .05);
+  --grad: linear-gradient(135deg, #ff7a45 0%, #e0407f 55%, #6d34d6 100%);
+  --grad-warm: linear-gradient(90deg, #ff8a4c, #e2448f);
+  --head-grad: linear-gradient(90deg, #ff8a5c, #ff5fa0);
+  --glow-c: rgba(255, 107, 61, .55); --chart-glow: 12; --donut: ring; --ring-track: #26245a;
+}
+html[data-theme="violet"] {
+  --bg: #1c1b29; --card: #262536; --card2: #302f44; --text: #f2f1f8; --muted: #8e8ca9; --line: #35344b;
+  --accent: #3d7dff; --accent2: #a855f7; --gain: #3ddc97; --loss: #f2557a; --warn: #f5b947;
+  --radius: 24px; --shadow: 0 10px 26px rgba(5, 4, 15, .35);
+  --grad: linear-gradient(135deg, #4f8bff 0%, #3b6cf6 45%, #8b5cf6 100%);
+  --grad-warm: linear-gradient(90deg, #3d7dff, #a855f7, #ec4899);
+  --head-grad: linear-gradient(90deg, #6aa1ff, #b98cff);
+  --glow-c: rgba(61, 125, 255, .5); --chart-glow: 8; --donut: ring; --ring-track: #33324a;
+}
+html[data-theme="softindigo"] {
+  --bg: #e4e9f4; --card: #edf1f9; --card2: #dde3f1; --text: #1b1f4b; --muted: #6f7598; --line: #d2d9ea;
+  --accent: #4f46e5; --accent2: #6d5dfc; --gain: #0f9d6b; --loss: #e0384a; --warn: #d98a12;
+  --radius: 26px; --shadow: 8px 8px 18px rgba(163, 174, 206, .55), -8px -8px 18px rgba(255, 255, 255, .9);
+  --grad: linear-gradient(150deg, #6a5cf0 0%, #4f46e5 50%, #3a33b8 100%);
+  --grad-warm: linear-gradient(90deg, #6d5dfc, #22c3ee);
+  --head-grad: linear-gradient(90deg, #3a33b8, #6d5dfc);
+  --glow-c: rgba(79, 70, 229, .28); --chart-glow: 0; --donut: ring; --ring-track: #d6dcee;
+}
+html[data-theme="dial"] body { background: radial-gradient(120% 70% at 50% -10%, #2a1d63 0%, #0b0a24 55%) fixed, #0b0a24; }
+html[data-theme="neon"] body { background: radial-gradient(100% 60% at 80% -10%, #3a2c58 0%, #262537 60%) fixed, #262537; }
+html[data-theme="violet"] body { background: radial-gradient(110% 60% at 0% -10%, #2c2348 0%, #1c1b29 55%) fixed, #1c1b29; }
+
+/* shared designer-theme treatments */
+html[data-theme="neon"] .hero, html[data-theme="dial"] .hero, html[data-theme="violet"] .hero, html[data-theme="softindigo"] .hero { background: var(--grad); box-shadow: 0 14px 34px var(--glow-c); }
+html[data-theme="neon"] .card, html[data-theme="dial"] .card, html[data-theme="violet"] .card, html[data-theme="softindigo"] .card { border-radius: var(--radius); }
+html[data-theme="neon"] .card > h3, html[data-theme="dial"] .card > h3, html[data-theme="violet"] .card > h3, html[data-theme="softindigo"] .card > h3 {
+  background: var(--head-grad); -webkit-background-clip: text; background-clip: text; color: transparent; letter-spacing: .1px;
+}
+html[data-theme="neon"] .card:not(.hero):not(.soft), html[data-theme="dial"] .card:not(.hero):not(.soft), html[data-theme="violet"] .card:not(.hero):not(.soft) {
+  border-top: 3px solid transparent;
+  background: linear-gradient(var(--card), var(--card)) padding-box, var(--grad) border-box;
+}
+html[data-theme="dial"] .card:not(.hero) { background-color: rgba(23, 22, 58, .88); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+html[data-theme="neon"] .chip.on, html[data-theme="dial"] .chip.on, html[data-theme="violet"] .chip.on, html[data-theme="softindigo"] .chip.on,
+html[data-theme="neon"] .ds-chip.on, html[data-theme="dial"] .ds-chip.on, html[data-theme="violet"] .ds-chip.on, html[data-theme="softindigo"] .ds-chip.on { background: var(--grad); border-color: transparent; box-shadow: 0 4px 14px var(--glow-c); }
+html[data-theme="neon"] .btn:not(.ghost):not(.danger), html[data-theme="dial"] .btn:not(.ghost):not(.danger), html[data-theme="violet"] .btn:not(.ghost):not(.danger), html[data-theme="softindigo"] .btn:not(.ghost):not(.danger) { background: var(--grad); box-shadow: 0 6px 18px var(--glow-c); }
+html[data-theme="violet"] .btn:not(.ghost):not(.danger) { border-radius: 16px; }
+html[data-theme="neon"] .bar-fill, html[data-theme="dial"] .bar-fill, html[data-theme="violet"] .bar-fill { box-shadow: 0 0 12px var(--glow-c); filter: saturate(1.15); }
+html[data-theme="neon"] .bar-track, html[data-theme="dial"] .bar-track, html[data-theme="violet"] .bar-track, html[data-theme="softindigo"] .bar-track { height: 10px; border-radius: 10px; overflow: visible; }
+html[data-theme="neon"] .bar-fill, html[data-theme="dial"] .bar-fill, html[data-theme="violet"] .bar-fill, html[data-theme="softindigo"] .bar-fill { border-radius: 10px; }
+html[data-theme="dial"] .switch input:checked + span { background: var(--grad-warm); box-shadow: 0 0 12px var(--glow-c); }
+html[data-theme="neon"] .switch input:checked + span, html[data-theme="violet"] .switch input:checked + span, html[data-theme="softindigo"] .switch input:checked + span { background: var(--grad); }
+html[data-theme="neon"] .drawer-nav button.active, html[data-theme="dial"] .drawer-nav button.active, html[data-theme="violet"] .drawer-nav button.active { background: linear-gradient(90deg, var(--glow-c), transparent); color: #fff; }
+html[data-theme="softindigo"] .drawer-nav button.active { background: rgba(79, 70, 229, .12); }
+html[data-theme="neon"] canvas, html[data-theme="dial"] canvas, html[data-theme="violet"] canvas { overflow: visible; }
+html[data-theme="softindigo"] .card, html[data-theme="softindigo"] .icon-btn { border: 1px solid rgba(255, 255, 255, .7); }
+html[data-theme="softindigo"] .kpi, html[data-theme="neon"] .kpi, html[data-theme="dial"] .kpi, html[data-theme="violet"] .kpi { border-radius: calc(var(--radius) - 4px); }
+html[data-theme="softindigo"] .kpi.k1, html[data-theme="neon"] .kpi.k1, html[data-theme="dial"] .kpi.k1, html[data-theme="violet"] .kpi.k1 { background: var(--grad); }
+html[data-theme="neon"] .qtile, html[data-theme="dial"] .qtile, html[data-theme="violet"] .qtile, html[data-theme="softindigo"] .qtile { border-radius: 18px; }
+html[data-theme="violet"] .bottom-nav button.on .qi, html[data-theme="violet"] .bottom-nav button.on svg { filter: drop-shadow(0 0 6px var(--glow-c)); }
+
+/* ---------- 2.6: asset-type chips ---------- */
+.ds-label2 { margin-top: 10px; }
+.cls-chips { margin: -4px 0 10px; }
+.chip.sm { padding: 5px 11px; font-size: 12px; min-height: 32px; }
+.sec-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 2px 10px; font-size: 13px; color: var(--muted); }
+.sec-line b { color: var(--text); }
+.row.wrap { flex-wrap: wrap; }
+.row.gap { gap: 8px; }
+
+/* ---------- 2.6: lock screen, biometric, API keys, backups ---------- */
+.modal-bg.lock-screen { z-index: 190; background: var(--bg); align-items: center; padding: 24px; }
+.modal-bg.lock-screen .modal { max-width: 380px; border-radius: 24px; box-shadow: var(--shadow); }
+.lock-logo { width: 72px; height: 72px; border-radius: 18px; margin: 6px auto 4px; display: block; }
+.bio-btn { margin: 8px 0 4px; }
+.lock-help { font-size: 11.5px; color: var(--muted); margin-top: 10px; }
+.key-card { border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin-bottom: 10px; background: var(--card); }
+.key-card.off { opacity: .6; }
+.key-head { display: flex; align-items: center; gap: 10px; }
+.key-head .grow { min-width: 0; }
+.key-head b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.key-meta { font-size: 12px; color: var(--muted); margin-top: 6px; line-height: 1.5; overflow-wrap: anywhere; }
+.key-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.prov { display: inline-block; font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 8px; background: var(--card2); color: var(--accent); }
+.badge.ok { background: rgba(10, 159, 92, .14); color: var(--gain); }
+.badge.bad { background: rgba(224, 56, 74, .14); color: var(--loss); }
+.pass-wrap { position: relative; }
+.pass-wrap input { padding-right: 64px; }
+.pass-wrap .peek { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); border: 0; background: var(--card2); border-radius: 8px; padding: 6px 8px; font-size: 12px; color: var(--text); cursor: pointer; }
+.pre-out { white-space: pre-wrap; font-size: 12.5px; background: var(--card2); border-radius: 10px; padding: 10px; margin-top: 8px; overflow-wrap: anywhere; }
+.check-list label { display: flex; align-items: center; gap: 8px; padding: 6px 0; font-size: 14px; }
+.text-modal input, .text-modal textarea { width: 100%; font-size: 16px; border: 1px solid var(--line); border-radius: 12px; padding: 12px; margin: 10px 0 4px; background: var(--card2); color: var(--text); outline: none; }
+.text-modal { text-align: center; padding-top: 18px; }
+html[data-theme="neon"] .card > h3 > *, html[data-theme="dial"] .card > h3 > *, html[data-theme="violet"] .card > h3 > *, html[data-theme="softindigo"] .card > h3 > * { -webkit-text-fill-color: var(--muted); }

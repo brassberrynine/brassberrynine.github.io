@@ -1,15 +1,13 @@
 {
-  "version": "2.5.0",
+  "version": "2.6.0",
   "notes": [
-    "Cards and grids fixed on phones and computers in all three layouts (the Cards / grid layout no longer squeezes everything into a narrow column); wide tables scroll inside their card",
-    "Market cap split: Large / Mid / Small / Micro (SEBI / AMFI ranks) as a chart and filter in Stocks, Analysis › Market cap and the dashboard; set the bucket for any stock yourself",
-    "Exit asks Yes / No every time (Menu › Exit app and back on Home), now also on Android Chrome where back used to slip past the question",
-    "Dugar Portfolio name with “Dugar Family Portfolio” below it in the header, splash and installed-app name",
-    "Separate Stocks, Mutual funds and Fixed deposits menus, each with its own list, totals and charts (All holdings stays)",
-    "Heatmaps for the whole family and each person: red = loss, green = gain, by today’s change or overall P&L %, plus a family heatmap per person",
-    "Net worth returns on the dashboard: this year, this quarter and yearly (XIRR / CAGR) for the family and each person",
-    "Stock-market banner on the Home screen",
-    "FD calculator: from the principal works out maturity amount, interest and today’s value (quarterly compounding by default); rate or principal worked out from the maturity amount",
-    "PAN / Aadhaar from a photo or PDF fills name, father’s name, DOB, gender, PAN, Aadhaar (masked) and address; you check and edit before saving. All on the device"
+    "Fingerprint / Face ID unlock (optional) on top of the app PIN; the PIN always keeps working, so you can never be locked out. New option: ask for the PIN or fingerprint when the app opens",
+    "Four new designer themes: Neon pulse, Midnight dial, Violet night and Soft indigo (gradient cards, ring charts with glow). Classic keeps the original look",
+    "Asset type filter: All / Stocks / Mutual funds / FDs in the side menu (works together with the person filter) and on each allocation card (by folder, sector / industry / person / broker, top holdings)",
+    "Sectors fixed: built-in sector and industry list for ~680 NSE / BSE stocks (no more 99% Unclassified), set any stock's sector yourself, mutual funds grouped by category (equity / debt / hybrid / gold / international)",
+    "FDs now always show in Asset allocation (amounts written with commas were counted as zero)",
+    "New menu: API keys & live data. Add ICICI Breeze, NSE (via your relay), BSE or custom API keys; stored encrypted (AES-256-GCM) on this device and used for live prices for the whole family",
+    "Free Cloudflare Worker relay script for Breeze (signed requests) and NSE / BSE quotes, locked to this app and a relay token",
+    "Encrypted backups: download an encrypted .dpbk file, or back up to your own Dropbox app folder (encrypted before upload); restore decrypts on the device"
   ]
 }

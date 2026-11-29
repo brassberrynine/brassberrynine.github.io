@@ -6,7 +6,7 @@
   var $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
   var UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36';
   var STATE_KEY = 'fp_state_v1', CACHE_KEY = 'fp_cache_v1';
-  var APP_VERSION = '2.5.0';
+  var APP_VERSION = '2.6.0';
   var Bridge = window.AndroidBridge || null;
   // Web build: no native bridge, so HTTP goes through js/net.js (CORS relays, queue, cache)
   var WEB = !(Bridge && Bridge.httpGet) && !!window.WebNet;
@@ -112,7 +112,7 @@
     return yahoo('/v8/finance/chart/' + encodeURIComponent(ys) + '?range=1d&interval=1d').then(function (t) {
       var q = C.parseYahooChart(t); delete q.series; q.ts = Date.now(); q.src = 'yahoo';
       var old = CACHE.quotes[ys];
-      if (old && (old.src === 'nse' || old.src === 'bse') && old.time >= q.time) { q.price = old.price; q.time = old.time; q.src = old.src; q.exCode = old.exCode; }
+      if (old && (old.src === 'nse' || old.src === 'bse') && old.time >= q.time) { q.price = old.price; q.time = old.time; q.src = old.src; q.exCode = old.exCode; q.via = old.via; }
       CACHE.quotes[ys] = q; return q;
     });
   }
@@ -127,7 +127,7 @@
     if (np.prevClose === undefined || np.prevClose === null) np.prevClose = old.prevClose;
     if ((old.src === 'nse' || old.src === 'bse') && old.time >= (np.time || 0) && isFinite(old.price)) {
       // keep the fresher exchange price; take only the extra market data from Yahoo
-      np.price = old.price; np.time = old.time; np.src = old.src; np.ts = old.ts; np.exCode = old.exCode;
+      np.price = old.price; np.time = old.time; np.src = old.src; np.ts = old.ts; np.exCode = old.exCode; np.via = old.via;
       if (isFinite(old.dayHigh)) { np.dayHigh = old.dayHigh; np.dayLow = old.dayLow; }
     }
     delete np.stale; delete np.series;
@@ -226,7 +226,7 @@
   }
   function applyExchangeQuote(ys, q) {
     var old = CACHE.quotes[ys] || {};
-    var nq = Object.assign({}, old, { price: q.price, time: q.time, src: q.src, ts: Date.now(), exCode: q.exCode || old.exCode });
+    var nq = Object.assign({}, old, { price: q.price, time: q.time, src: q.src, ts: Date.now(), exCode: q.exCode || old.exCode, via: q.via || '' });
     if (isFinite(q.prevClose)) nq.prevClose = q.prevClose;
     if (isFinite(q.dayHigh)) { nq.dayHigh = q.dayHigh; nq.dayLow = q.dayLow; }
     if (isFinite(q.high52)) { nq.high52 = q.high52; nq.low52 = q.low52; }
@@ -261,6 +261,55 @@
       return exchangeQuote(x.h).then(function (q) { applyExchangeQuote(x.ys, q); EX.ok[q.src]++; }, function (e) { EX.bseErr = e.message; });
     }).then(function () { EX.running = false; EX.lastRun = Date.now(); saveCache(); return EX.ok.nse + EX.ok.bse; });
   }
+  // ---------------- 2.6: live prices with the user's own API keys (Breeze / NSE relay / BSE / custom) ----------------
+  // Keys are read from the encrypted vault (only while it is unlocked). Keys are tried in list order; a stock that
+  // one key could not price is offered to the next key that covers its person, then to the public NSE/BSE/Yahoo
+  // routes as before. One quote per symbol serves every person / folder holding it (the whole family shares keys).
+  var LIVE = { running: false, lastRun: 0, ok: 0, fail: 0, byKey: {} };
+  function liveKeys() {
+    if (!window.Secure || !window.LiveData || !Secure.vault.isUnlocked()) return [];
+    try { return Secure.vault.get().keys.filter(LiveData.usable); } catch (e) { return []; }
+  }
+  function liveDue(force) {
+    var keys = liveKeys(); if (!keys.length) return [];
+    var ttl = force ? 30000 : quoteTtl(), seen = {}, list = [];
+    S.holdings.forEach(function (h) {
+      if (h.type !== 'stock' || !h.symbol) return;
+      var ys = C.yahooSymbol(h.symbol, h.exchange), p = personOf(h.memberId), pid = p ? p.id : '';
+      if (seen[ys]) { if (seen[ys].pids.indexOf(pid) < 0) seen[ys].pids.push(pid); return; }
+      seen[ys] = { ys: ys, h: h, pids: [pid], symbol: exSym(h), exchange: isBseScrip(h) ? 'BSE' : 'NSE', isin: h.isin || '' }; list.push(seen[ys]);
+    });
+    return list.filter(function (x) { var q = CACHE.quotes[x.ys]; return !q || !q.via || Date.now() - (q.ts || 0) > ttl; }).slice(0, 300);
+  }
+  function refreshLive(force) {
+    var keys = liveKeys(), todo = liveDue(force);
+    if (!keys.length || !todo.length || LIVE.running) return Promise.resolve(0);
+    LIVE.running = true; LIVE.ok = 0; LIVE.fail = 0;
+    var ctxL = { bseCode: function (it) { return bseCode(it.h); } }, saves = {};
+    var chain = keys.reduce(function (p, k) {
+      return p.then(function () {
+        var mine = todo.filter(function (it) { return it.pids.some(function (pid) { return LiveData.covers(k, pid); }) && LiveData.supports(k, it); });
+        if (!mine.length) return;
+        return LiveData.quotes(k, mine, ctxL).then(function (r) {
+          var ok = 0, errs = [];
+          Object.keys(r.quotes).forEach(function (ys) { applyExchangeQuote(ys, r.quotes[ys]); ok++; });
+          Object.keys(r.errors).forEach(function (ys) { errs.push(ys.replace(/\.(NS|BO)$/, '') + ': ' + r.errors[ys]); });
+          todo = todo.filter(function (it) { return !r.quotes[it.ys]; });
+          LIVE.ok += ok; LIVE.byKey[k.id] = { t: Date.now(), ok: ok, fail: errs.length, err: errs.slice(0, 3).join(' · ') };
+          if (Object.keys(r.updates).length) saves[k.id] = r.updates;
+        });
+      });
+    }, Promise.resolve());
+    return chain.then(function () {
+      LIVE.fail = todo.length;
+      var ids = Object.keys(saves);
+      if (ids.length && Secure.vault.isUnlocked()) {
+        var d = Secure.vault.get();
+        d.keys.forEach(function (k) { if (saves[k.id]) Object.assign(k, saves[k.id]); });
+        return Secure.vault.put(d).catch(function () { });
+      }
+    }).then(function () { LIVE.running = false; LIVE.lastRun = Date.now(); saveCache(); return LIVE.ok; }, function (e) { LIVE.running = false; throw e; });
+  }
   // "NSE live · 3:41 PM" / "BSE · 27 Nov, 4:00 PM" / "Yahoo ~15m · 3:26 PM"
   function clockIST(ms) {
     if (!ms) return '—';
@@ -269,7 +318,8 @@
     if (!sameDay) { o.day = 'numeric'; o.month = 'short'; }
     return d.toLocaleString('en-IN', o).replace(/\b(am|pm)\b/, function (x) { return x.toUpperCase(); });
   }
-  function srcName(q) { return !q ? '' : (q.src === 'nse' ? 'NSE' : (q.src === 'bse' ? 'BSE' : 'Yahoo')); }
+  var VIA_LABEL = { breeze: 'Breeze', custom: 'API', relay: 'relay', direct: '' };
+  function srcName(q) { if (!q) return ''; var n = q.src === 'nse' ? 'NSE' : (q.src === 'bse' ? 'BSE' : 'Yahoo'); var v = (q.src === 'nse' || q.src === 'bse') && q.via && VIA_LABEL[q.via] ? ' (' + VIA_LABEL[q.via] + ')' : ''; return n + v; }
   function srcLabel(q) {
     if (!q || !isFinite(q.price)) return '';
     var ex = q.src === 'nse' || q.src === 'bse';
@@ -291,8 +341,8 @@
     codes = Object.keys(codes);
     var navCodes = codes.filter(function (c) { var n = CACHE.navs[c]; return opts.force || !n || Date.now() - n.ts > 3 * 3600000; });
     if (!syms.length && !navCodes.length) {
-      if (opts.force && !exchangeDue(true).length) toast('Nothing to refresh');
-      else if (exchangeDue(opts.force).length && !refreshing) { refreshing = true; $('#btnRefresh').classList.add('spin'); return refreshExchange(opts.force).catch(function () { }).then(function () { refreshing = false; $('#btnRefresh').classList.remove('spin'); saveCache(); render(true); if (opts.force) toast('Live prices updated'); }); }
+      if (opts.force && !exchangeDue(true).length && !liveDue(true).length) toast('Nothing to refresh');
+      else if ((exchangeDue(opts.force).length || liveDue(opts.force).length) && !refreshing) { refreshing = true; $('#btnRefresh').classList.add('spin'); return refreshLive(opts.force).catch(function () { }).then(function () { return refreshExchange(opts.force); }).catch(function () { }).then(function () { refreshing = false; $('#btnRefresh').classList.remove('spin'); saveCache(); render(true); if (opts.force) toast('Live prices updated'); }); }
       return Promise.resolve();
     }
     refreshing = true; $('#btnRefresh').classList.add('spin');
@@ -305,7 +355,9 @@
       var failed = res.filter(function (r) { return typeof r === 'string'; }).map(function (r) { return r.slice(5); });
       if (failed.length) return fetchAmfi(failed).catch(function () { errs++; });
     });
-    return Promise.all([p1, p2]).then(function () {
+    // 2.6: your API keys run alongside Yahoo / NAVs (they do not wait for the public relays)
+    var p0 = refreshLive(opts.force).then(function (n) { if (n) render(true); }, function () { });
+    return Promise.all([p0, p1, p2]).then(function () {
       render(true);
       return refreshExchange(opts.force).catch(function () { });
     }).then(function () {
@@ -376,7 +428,19 @@
   function personOf(mid) { var m = member(mid); return m ? person(m.personId) : null; }
   function personFolders(pid) { return S.members.filter(function (m) { return m.personId === pid; }); }
   function scopeIds() { if (memberFilter) return [memberFilter]; if (personFilter) return personFolders(personFilter).map(function (m) { return m.id; }); return null; }
-  function scopeOpts() { return memberFilter ? { memberId: memberFilter } : (personFilter ? { memberIds: scopeIds() } : {}); }
+  // 2.6: asset-class view filter ('' = all, 'stock', 'mf', 'fd'), combinable with the person / folder filter.
+  // The Stocks, Mutual funds and Fixed deposits screens are one class already, so they ignore it.
+  var clsFilter = '';
+  var VIEW_CLS = [['', 'All'], ['stock', '📈 Stocks'], ['mf', '🧺 Mutual funds'], ['fd', '🏦 FDs']];
+  function viewClsLabel(c) { return ({ stock: 'Stocks', mf: 'Mutual funds', fd: 'FDs', other: 'Other' })[c] || 'All assets'; }
+  function clsApplies() { return !!clsFilter && tab !== 'stocks' && tab !== 'mfs' && tab !== 'fds'; }
+  function scopeOpts(cardCls) {
+    var o = memberFilter ? { memberId: memberFilter } : (personFilter ? { memberIds: scopeIds() } : {});
+    var c = cardCls !== undefined && cardCls !== null && cardCls !== 'inherit' ? cardCls : (clsApplies() ? clsFilter : '');
+    if (c) o.cls = c;
+    return o;
+  }
+  function setClsFilter(c) { clsFilter = c || ''; if (S.settings.cardCls) S.settings.cardCls = {}; render(); renderDrawerScope(); }
   function inScope(mid) { var ids = scopeIds(); return !ids || ids.indexOf(mid) >= 0; }
   function isScoped() { return !!(memberFilter || personFilter); }
   function scopeName() { var m = member(memberFilter); if (m) return m.name; var p = person(personFilter); return p ? p.name : 'Whole family'; }
@@ -393,7 +457,12 @@
   }
   // Themes: id -> label, dark base?, status-bar colour, preview swatch [bg, accent, accent2]
   var THEMES = [
-    ['auto', 'System', null, '', ['#f4f6fb', '#3d6bff', '#0d1017']],
+    ['auto', 'Classic (as before)', null, '', ['#f4f6fb', '#3d6bff', '#0d1017']],
+    // 2.6: four designer themes modelled on the reference screens (gradient cards, ring donuts, glowing charts)
+    ['neon', 'Neon pulse', true, '#262537', ['#262537', '#e040d0', '#7c3aed']],
+    ['dial', 'Midnight dial', true, '#0b0a24', ['#0b0a24', '#ff6b3d', '#e2448f']],
+    ['violet', 'Violet night', true, '#1c1b29', ['#1c1b29', '#3d7dff', '#a855f7']],
+    ['softindigo', 'Soft indigo', false, '#e4e9f4', ['#e4e9f4', '#4f46e5', '#6d5dfc']],
     ['light', 'Light', false, '#f4f6fb', ['#f4f6fb', '#3d6bff', '#7c4dff']],
     ['dark', 'Dark', true, '#0d1017', ['#0d1017', '#6b8cff', '#a685ff']],
     ['ocean', 'Ocean', false, '#eef7fb', ['#eef7fb', '#0077b6', '#00b4d8']],
@@ -427,7 +496,7 @@
   function syncBottomNav() {
     $$('#bottomNav [data-bn]').forEach(function (b) { var on = b.getAttribute('data-bn') === tab; b.classList.toggle('on', on); if (on) b.setAttribute('aria-current', 'page'); else b.removeAttribute('aria-current'); });
   }
-  var QUICK_TILES = [['stocks', '📈', 'Stocks'], ['mfs', '🧺', 'Mutual funds'], ['fds', '🏦', 'FDs'], ['holdings', '🗂️', 'All holdings'], ['reports', '📊', 'Reports'], ['analysis', '🧭', 'Analysis'], ['family', '👪', 'Family'], ['profiles', '🪪', 'Profiles'], ['docs', '📁', 'Documents'], ['news', '📰', 'News'], ['import', '⬇️', 'Import'], ['settings', '⚙️', 'Settings']];
+  var QUICK_TILES = [['stocks', '📈', 'Stocks'], ['mfs', '🧺', 'Mutual funds'], ['fds', '🏦', 'FDs'], ['holdings', '🗂️', 'All holdings'], ['reports', '📊', 'Reports'], ['analysis', '🧭', 'Analysis'], ['family', '👪', 'Family'], ['profiles', '🪪', 'Profiles'], ['docs', '📁', 'Documents'], ['news', '📰', 'News'], ['import', '⬇️', 'Import'], ['apikeys', '🔑', 'API keys'], ['settings', '⚙️', 'Settings']];
   function quickTilesHtml() {
     return '<div class="qtiles span2">' + QUICK_TILES.map(function (q) { return '<button type="button" class="qtile" data-qt="' + q[0] + '"><span class="qi">' + q[1] + '</span><span>' + esc(q[2]) + '</span></button>'; }).join('') + '</div>';
   }
@@ -458,12 +527,12 @@
   var CLASS_ICON = { stock: '📈', mf: '🧺', fd: '🏦', ppf: '🛡️', epf: '🏢', nps: '👴', gold: '🪙', bond: '📜', realestate: '🏠', crypto: '₿', other: '💼' };
 
   function updateHeader() {
-    var titles = { dashboard: 'Dugar Portfolio', stocks: 'Stocks', mfs: 'Mutual funds', fds: 'Fixed deposits', holdings: 'Holdings', reports: 'Reports', news: 'News', import: 'Import', settings: 'Settings', family: 'Family', analysis: 'Analysis', profiles: 'Profiles', docs: 'Documents' };
+    var titles = { dashboard: 'Dugar Portfolio', stocks: 'Stocks', mfs: 'Mutual funds', fds: 'Fixed deposits', holdings: 'Holdings', reports: 'Reports', news: 'News', import: 'Import', settings: 'Settings', family: 'Family', analysis: 'Analysis', profiles: 'Profiles', docs: 'Documents', apikeys: 'API keys & live data' };
     $('#tbTitle').textContent = titles[tab] || 'Dugar Portfolio';
     var tbs = $('#tbSub'); if (tbs) tbs.hidden = tab !== 'dashboard';
     document.body.classList.toggle('on-home', tab === 'dashboard');
     document.title = tab !== 'dashboard' && titles[tab] ? titles[tab] + ' · Dugar Portfolio' : 'Dugar Portfolio · Dugar Family Portfolio';
-    $('#memberChipLabel').textContent = (personFilter ? '👤 ' : (memberFilter ? '📁 ' : '')) + scopeName();
+    $('#memberChipLabel').textContent = (personFilter ? '👤 ' : (memberFilter ? '📁 ' : '')) + scopeName() + (clsApplies() ? ' · ' + viewClsLabel(clsFilter) : '');
     $('#memberChip').style.display = (tab === 'dashboard' || tab === 'holdings' || tab === 'stocks' || tab === 'mfs' || tab === 'fds' || tab === 'reports' || tab === 'news' || tab === 'analysis') ? '' : 'none';
     var open = C.isMarketOpen();
     var ms = $('#mktStatus'); ms.textContent = open ? '● Market open' : 'Market closed'; ms.classList.toggle('open', open);
@@ -485,6 +554,7 @@
     else if (tab === 'analysis') renderAnalysis(main);
     else if (tab === 'profiles') renderProfiles(main);
     else if (tab === 'docs') renderDocs(main);
+    else if (tab === 'apikeys') renderApiKeys(main);
     else renderSettings(main);
     if (keepScroll) window.scrollTo(0, y); else window.scrollTo(0, 0);
     var top = sheetStack[sheetStack.length - 1];
@@ -610,21 +680,23 @@
     if (quoteProgress) x += '<div class="pstat">⏳ Loading prices ' + quoteProgress.done + ' / ' + quoteProgress.total + '<div class="prog"><i style="width:' + (quoteProgress.total ? quoteProgress.done / quoteProgress.total * 100 : 0).toFixed(0) + '%"></i></div></div>';
     if (t.unpriced) x += '<button class="pstat warn" data-act="unpriced" type="button">⚠️ ' + t.unpriced + ' holding' + (t.unpriced > 1 ? 's' : '') + ' without live price · counted at cost (' + C.fmtShort(t.unpricedValue) + ')</button>';
     if (t.stale) x += '<button class="pstat" data-act="unpriced" type="button">🕘 ' + t.stale + ' at last known price (latest refresh failed)</button>';
-    if (EX.running) x += '<div class="pstat">⚡ Fetching live NSE / BSE prices…</div>';
+    if (EX.running || LIVE.running) x += '<div class="pstat">⚡ Fetching live NSE / BSE prices' + (LIVE.running ? ' with your API keys' : '') + '…</div>';
+    else if (window.Secure && Secure.vault.exists() && !Secure.vault.isUnlocked() && S.settings.liveKeysHint !== false) x += '<button class="pstat" data-act="unlockkeys" type="button">🔑 API keys locked: tap to unlock for live prices</button>';
     if (!compact) x += '<div class="pstat muted">' + priceMixText() + (CACHE.lastRefresh ? ' · updated ' + fmtTime(CACHE.lastRefresh) : '') + '</div>';
     return x;
   }
   function priceMixText() {
-    var n = { nse: 0, bse: 0, yahoo: 0 }, seen = {};
+    var n = { nse: 0, bse: 0, yahoo: 0 }, seen = {}, keyed = 0;
     S.holdings.forEach(function (h) {
       if (h.type !== 'stock' || !h.symbol) return;
       var ys = C.yahooSymbol(h.symbol, h.exchange); if (seen[ys]) return; seen[ys] = 1;
-      var q = CACHE.quotes[ys]; if (q && isFinite(q.price)) n[q.src === 'nse' || q.src === 'bse' ? q.src : 'yahoo']++;
+      var q = CACHE.quotes[ys]; if (q && isFinite(q.price)) { n[q.src === 'nse' || q.src === 'bse' ? q.src : 'yahoo']++; if (q.via && (q.src === 'nse' || q.src === 'bse')) keyed++; }
     });
     var parts = [];
     if (n.nse) parts.push(n.nse + ' NSE live');
     if (n.bse) parts.push(n.bse + ' BSE live');
     if (n.yahoo) parts.push(n.yahoo + ' Yahoo (~15 min delayed)');
+    if (keyed) parts.push(keyed + ' via your API keys');
     return 'Prices: ' + (parts.length ? parts.join(' · ') : 'NSE / BSE, fallback Yahoo');
   }
   function showUnpriced() {
@@ -646,7 +718,7 @@
     var t = C.summarize(S, ctx(), scopeOpts());
     var sc = scopeColor();
     var h = '<div class="dgrid">' + heroBannerHtml();
-    h += '<div class="card hero span2" style="' + (sc ? 'background:linear-gradient(135deg,' + esc(sc) + ',var(--accent2))' : '') + '"><div class="lbl">' + esc(isScoped() ? scopeName() + ' · net worth' : 'Family net worth') + (personFilter ? ' · ' + personFolders(personFilter).length + ' folders' : '') + '</div>';
+    h += '<div class="card hero span2" style="' + (sc ? 'background:linear-gradient(135deg,' + esc(sc) + ',var(--accent2))' : '') + '"><div class="lbl">' + esc(isScoped() ? scopeName() + ' · net worth' : 'Family net worth') + (clsApplies() ? ' · ' + esc(viewClsLabel(clsFilter)) + ' only' : '') + (personFilter ? ' · ' + personFolders(personFilter).length + ' folders' : '') + '</div>';
     h += '<div class="big">' + C.fmtINR(t.value, 0) + '</div>';
     h += '<div class="grid3"><div><small>Invested</small><b>' + C.fmtShort(t.invested) + '</b></div>';
     h += '<div><small>Total P&amp;L</small><b>' + sgn(t.pnl, C.fmtShort) + '</b><small>' + C.fmtPct(t.pnlPct) + '</small></div>';
@@ -676,21 +748,26 @@
 
     if (isGridLayout()) h += quickTilesHtml();
     h += indicesCard('span2');
-    // allocation by portfolio / class
-    var clsItems = Object.keys(t.byClass).map(function (k) { return { label: C.CLASS_LABEL[k] || k, value: t.byClass[k], color: CLASS_COLOR[k] || '#999' }; }).sort(function (a, b) { return b.value - a.value; });
+    // allocation by portfolio / class (2.6: each card has its own Stocks / Mutual funds / FDs chips)
+    var clsItems = Object.keys(t.byClass).map(function (k) { return { label: C.CLASS_LABEL[k] || k, value: t.byClass[k], color: CLASS_COLOR[k] || '#999' }; }).filter(function (x) { return isFinite(x.value) && x.value > 0; }).sort(function (a, b) { return b.value - a.value; });
+    var tMem = null, memItems = [];
     if (!memberFilter) {
-      var memItems = S.members.map(function (m, i) { return { label: m.name, value: t.byMember[m.name] || 0, color: m.color || Charts.PALETTE[i % Charts.PALETTE.length], id: m.id }; }).filter(function (x) { return x.value > 0; }).sort(function (a, b) { return b.value - a.value; });
-      if (t.byMember.Unassigned) memItems.push({ label: 'Unassigned', value: t.byMember.Unassigned, color: '#999' });
-      h += '<div class="card"><h3>Allocation by ' + (personFilter ? 'folder' : 'folder (account)') + '</h3><div class="donut-wrap"><canvas id="dMem"></canvas>' + legend(memItems) + '</div></div>';
+      tMem = cardSummary('mem', t);
+      memItems = S.members.map(function (m, i) { return { label: m.name, value: tMem.byMember[m.name] || 0, color: m.color || Charts.PALETTE[i % Charts.PALETTE.length], id: m.id }; }).filter(function (x) { return x.value > 0; }).sort(function (a, b) { return b.value - a.value; });
+      if (tMem.byMember.Unassigned) memItems.push({ label: 'Unassigned', value: tMem.byMember.Unassigned, color: '#999' });
+      h += '<div class="card alloc-card"><h3>Allocation by ' + (personFilter ? 'folder' : 'folder (account)') + clsTitle('mem') + '</h3>' + clsChipsHtml('mem') + (memItems.length ? '<div class="donut-wrap"><canvas id="dMem"></canvas>' + legend(memItems) + '</div>' : '<div class="muted small">No ' + esc(viewClsLabel(cardCls('mem')).toLowerCase()) + ' in this view.</div>') + '</div>';
     }
-    if (clsItems.length > 1 || memberFilter) h += '<div class="card"><h3>Asset allocation</h3><div class="donut-wrap"><canvas id="dClass"></canvas>' + legend(clsItems) + '</div></div>';
-    var allocItems = dashAllocItems(t, agg);
-    h += '<div class="card"><h3>Allocation · ' + esc((DASH_ALLOC.filter(function (d) { return d[0] === dashAlloc; })[0] || DASH_ALLOC[0])[1]) + '</h3><div class="chips an-tabs" id="dAllocTabs">' + DASH_ALLOC.map(function (d) { return '<button type="button" class="chip' + (dashAlloc === d[0] ? ' on' : '') + '" data-dal="' + d[0] + '">' + d[1] + '</button>'; }).join('') + '</div>' +
-      (allocItems.length ? '<div class="donut-wrap"><canvas id="dAlloc"></canvas>' + legend(allocItems.slice(0, 10)) + '</div>' : '<div class="muted small">' + (dashAlloc === 'sector' || dashAlloc === 'industry' ? (secJob ? 'Loading sector data…' : 'No stocks in this view.') : 'Nothing to show.') + '</div>') +
-      '<button type="button" class="btn ghost sm mt" data-act="analysis">Full analysis ›</button></div>';
-    // by stock
-    var topStocks = agg.slice(0, 10).map(function (a, i) { return { label: a.label || a.symbol, value: a.value, color: Charts.PALETTE[i % Charts.PALETTE.length], sub: (a.value / (t.value || 1) * 100).toFixed(1) + '%', attr: ' data-sym="' + esc(a.ys) + '"' }; });
-    if (topStocks.length) h += '<div class="card"><h3>Top holdings by value</h3>' + barsHtml(topStocks) + '</div>';
+    if (clsItems.length > 1 || memberFilter || clsItems.some(function (c) { return c.label === C.CLASS_LABEL.fd; })) h += '<div class="card alloc-card"><h3>Asset allocation' + (clsApplies() ? ' · ' + esc(viewClsLabel(clsFilter)) : '') + '</h3><div class="donut-wrap"><canvas id="dClass"></canvas>' + legend(clsItems) + '</div></div>';
+    var tAl = cardSummary('alloc', t), aggAl = tAl === t ? agg : A.aggregateStocks(tAl.rows, CACHE.quotes, CACHE.stats).sort(function (a, b) { return b.value - a.value; });
+    var allocItems = dashAllocItems(tAl, aggAl);
+    var unclassN = (dashAlloc === 'sector' || dashAlloc === 'industry') ? aggAl.filter(function (a) { return !sectorOf(a.ys, a.symbol); }).length : 0;
+    h += '<div class="card alloc-card"><h3>Allocation · ' + esc((DASH_ALLOC.filter(function (d) { return d[0] === dashAlloc; })[0] || DASH_ALLOC[0])[1]) + clsTitle('alloc') + '</h3>' + clsChipsHtml('alloc') + '<div class="chips an-tabs" id="dAllocTabs">' + DASH_ALLOC.map(function (d) { return '<button type="button" class="chip' + (dashAlloc === d[0] ? ' on' : '') + '" data-dal="' + d[0] + '">' + d[1] + '</button>'; }).join('') + '</div>' +
+      (allocItems.length ? '<div class="donut-wrap"><canvas id="dAlloc"></canvas>' + legend(allocItems.slice(0, 12)) + '</div>' : '<div class="muted small">' + (dashAlloc === 'sector' || dashAlloc === 'industry' ? (secJob ? 'Loading sector data…' : 'Nothing in this view.') : 'Nothing to show.') + '</div>') +
+      '<div class="row gap wrap mt"><button type="button" class="btn ghost sm" data-act="analysis">Full analysis ›</button>' + ((dashAlloc === 'sector' || dashAlloc === 'industry') && aggAl.length ? '<button type="button" class="btn ghost sm" data-act="setsector">✎ Set a stock\'s sector' + (unclassN ? ' (' + unclassN + ' unclassified)' : '') + '</button>' : '') + '</div></div>';
+    // top holdings: stocks (all folders combined), funds by scheme, FDs, and the rest
+    var tTop = cardSummary('top', t), topCls = cardCls('top');
+    var topStocks = topHoldingItems(tTop, tTop === t ? agg : null).slice(0, 10).map(function (a, i) { a.color = Charts.PALETTE[i % Charts.PALETTE.length]; a.sub = (a.value / (tTop.value || 1) * 100).toFixed(1) + '%'; return a; });
+    h += '<div class="card alloc-card"><h3>Top holdings by value' + clsTitle('top') + '</h3>' + clsChipsHtml('top') + (topStocks.length ? barsHtml(topStocks) : '<div class="muted small">No ' + esc(viewClsLabel(topCls).toLowerCase()) + ' in this view.</div>') + '</div>';
     // heatmap
     h += heatCardHtml('tmap');
     if (!isScoped()) { h += familyHeatHtml(); h += personReturnsCardHtml(); }
@@ -737,7 +814,9 @@
     h += '</div>';
     el.innerHTML = h;
     if ($('#dClass')) Charts.donut($('#dClass'), clsItems, { size: 120 });
-    if ($('#dAlloc')) Charts.donut($('#dAlloc'), allocItems.slice(0, 10), { size: 120 });
+    if ($('#dAlloc')) Charts.donut($('#dAlloc'), allocItems.slice(0, 12), { size: 120 });
+    $$('[data-ccls]', el).forEach(function (b) { b.onclick = function () { var k = b.parentNode.getAttribute('data-ccard'); S.settings.cardCls = S.settings.cardCls || {}; S.settings.cardCls[k] = b.getAttribute('data-ccls'); save(); render(true); }; });
+    $$('[data-act="setsector"]', el).forEach(function (b) { b.onclick = function () { setSectorFlow(aggAl); }; });
     $$('[data-dal]', el).forEach(function (b) { b.onclick = function () { dashAlloc = b.getAttribute('data-dal'); S.settings.dashAlloc = dashAlloc; save(); render(true); }; });
     $$('[data-act="analysis"]', el).forEach(function (b) { b.onclick = function () { anSec = { sector: 'sector', industry: 'industry', person: 'mix', broker: 'mix', fdbank: 'fd' }[dashAlloc] || 'sector'; setTab('analysis'); }; });
     if ($('#dMem')) Charts.donut($('#dMem'), memItems, { size: 130 });
@@ -747,6 +826,7 @@
     $$('[data-report]', el).forEach(function (n) { n.onclick = function () { openPortfolioReport(n.getAttribute('data-report')); }; });
     $$('[data-person]', el).forEach(function (n) { n.onclick = function () { openPerson(n.getAttribute('data-person')); }; });
     $$('[data-sym]', el).forEach(function (n) { if (!n.classList.contains('tm-cell')) n.onclick = function () { openStockBySym(n.getAttribute('data-sym')); }; });
+    $$('[data-topid]', el).forEach(function (n) { n.onclick = function () { openHolding(n.getAttribute('data-topid')); }; });
     $$('[data-act="unpriced"]', el).forEach(function (n) { n.onclick = showUnpriced; });
     $$('[data-act="reports"]', el).forEach(function (n) { n.onclick = function () { setTab('reports'); }; });
     $$('[data-act="remset"]', el).forEach(function (n) { n.onclick = openReminderSettings; });
@@ -1540,6 +1620,7 @@
   // there is always something for back to do inside the app: at worst, show the exit question
   function canGoBack() { return true; }
   window.__onBack = function () {
+    if (appLocked) return true; // the lock screen cannot be dismissed with back
     if (sheetStack.length) { closeTop(); return true; }
     if (document.body.classList.contains('drawer-open')) { closeDrawer(); return true; }
     if (isScoped() && (tab === 'dashboard' || tab === 'holdings' || tab === 'stocks' || tab === 'mfs' || tab === 'fds' || tab === 'reports' || tab === 'analysis')) { setScope('', ''); return true; }
@@ -1574,6 +1655,7 @@
       if (ignorePop) { ignorePop--; return; }
       guardDepth = Math.max(0, guardDepth - 1); backGuard = guardDepth > 0; if (!backGuard) guardActivated = false;
       if (Date.now() < exitArmedUntil) return; // leaving after "Yes, exit"
+      if (appLocked) { setTimeout(syncBackGuard, 80); return; }
       if (atHomeScreen()) { askExit(); setTimeout(syncBackGuard, 80); return; }
       window.__onBack(); syncBackGuard();
     });
@@ -1767,8 +1849,10 @@
         var x = '';
         if (isScoped()) x += '<div class="seg gs-scope"><button type="button" data-gscope="1" class="' + (useScope ? 'on' : '') + '">' + esc(scopeName()) + '</button><button type="button" data-gscope="0" class="' + (useScope ? '' : 'on') + '">Whole family</button></div>';
         x += '<div class="seg gs-tabs"><button type="button" data-gtab="holders" class="' + (tabNow === 'holders' ? 'on' : '') + '">👥 Who holds it</button><button type="button" data-gtab="details" class="' + (tabNow === 'details' ? 'on' : '') + '">📊 Chart, news &amp; data</button></div>';
+        x += sectorLineHtml(g.rep.h);
         x += '<div class="gs-pane"></div>';
         body.innerHTML = x;
+        $$('[data-setsec]', body).forEach(function (b) { b.onclick = function () { setSectorFor(b.getAttribute('data-setsec'), draw); }; });
         $$('[data-gtab]', body).forEach(function (b) { b.onclick = function () { tabNow = gsTab = b.getAttribute('data-gtab'); detailFor = null; draw(); }; });
         $$('[data-gscope]', body).forEach(function (b) { b.onclick = function () { useScope = b.getAttribute('data-gscope') === '1'; draw(); }; });
         var pane = $('.gs-pane', body);
@@ -2535,18 +2619,19 @@
       ['family', '👪', 'Persons & folders', (S.persons || []).length + ' persons · ' + S.members.length + ' folders'],
       ['brokers', '🏦', 'Brokers, banks & accounts', 'Fix which broker / bank each account is with · add new ones'],
       ['prices', '⚡', 'Live prices & data sources', S.settings.liveExchange ? 'NSE / BSE first, Yahoo fallback' : 'Yahoo only (~15 min delayed)'],
-      ['security', '🔒', 'Security & app PIN', S.settings.pin ? 'PIN on · required for profiles' : 'No PIN set'],
+      ['security', '🔒', 'Security, PIN & fingerprint', S.settings.pin ? 'PIN on' + (window.Secure && Secure.bio.enrolled() ? ' · fingerprint / Face ID on' : '') + (S.settings.lockOnOpen ? ' · locks when opened' : ' · required for profiles') : 'No PIN set'],
+      ['apikeys', '🔑', 'API keys & live data', apiKeysSummary()],
       ['appearance', '🎨', 'Appearance & behaviour', layoutInfo(S.settings.layout)[1] + ' layout · ' + themeInfo(S.settings.theme)[1] + ' theme · asks before exit' + (S.settings.autoRefresh ? ' · auto-refresh on' : '')],
       ['reminders', '⏰', 'FD maturity reminders', remCfg().on ? remCfg().days.map(function (d) { return d ? d + ' d' : 'same day'; }).join(', ') + ' before' + (remCfg().notify ? ' · notifications on' : '') : 'Off'],
       ['update', '🔄', 'Check for updates', updateInfo ? 'Version ' + updateInfo.version + ' available · tap to update' : 'Installed ' + APP_VERSION],
-      ['backup', '💾', 'Backup & restore', 'JSON backup incl. profiles; documents optional'],
+      ['backup', '💾', 'Privacy, backup & restore', 'Encrypted backup file · Dropbox (your own app folder)' + (dbxConnected() ? ' · connected' : '')],
       ['install', '⬇', 'Install app', isStandalone() ? 'Installed' : 'Phone home screen or PC app'],
       ['about', 'ℹ️', 'About', 'Dugar Portfolio ' + APP_VERSION]
     ];
     var x = '<div class="card menu-list">' + rows.map(function (r) {
       return '<button type="button" class="menu-row" data-set="' + r[0] + '"><span class="mr-ic">' + r[1] + '</span><span class="grow"><b>' + esc(r[2]) + '</b><small>' + esc(r[3]) + '</small></span><span class="muted">›</span></button>';
     }).join('') + '</div>';
-    x += '<div class="card hint">🔒 All portfolio data, profiles and documents are stored only in this browser on this device. Nothing is uploaded. Export a backup regularly.</div>';
+    x += '<div class="card hint">🔒 All portfolio data, profiles and documents are stored only in this browser on this device. Nothing is uploaded unless you turn on Dropbox backup (encrypted on this device first, into your own private app folder). API keys are encrypted here and sent only to the provider / relay you set for them.</div>';
     x += '<button class="btn danger block" id="wipe">Delete all data on this device</button>';
     el.innerHTML = x;
     $$('[data-set]', el).forEach(function (b) {
@@ -2556,6 +2641,7 @@
         else if (k === 'prices') openPriceSettings();
         else if (k === 'brokers') openBrokers();
         else if (k === 'security') openSecurity();
+        else if (k === 'apikeys') setTab('apikeys');
         else if (k === 'appearance') openAppearance();
         else if (k === 'backup') openBackup();
         else if (k === 'install') doInstall();
@@ -2565,9 +2651,10 @@
       };
     });
     $('#wipe', el).onclick = function () {
-      confirmBox('Delete ALL persons, folders, holdings, profiles and documents from this ' + (WEB ? 'browser' : 'phone') + '?', function () {
+      confirmBox('Delete ALL persons, folders, holdings, profiles, documents and saved API keys from this ' + (WEB ? 'browser' : 'phone') + '?', function () {
         S = C.emptyState(); CACHE = { quotes: {}, navs: {}, news: {} }; memberFilter = ''; personFilter = ''; unlockedUntil = 0;
         if (window.Vault) Vault.clearDocs().catch(function () { });
+        if (window.Secure) { Secure.vault.reset(); Secure.bio.remove(); } try { localStorage.removeItem('fp_dbx_on'); } catch (e) { } clsFilter = '';
         save(); saveCache(); applyTheme(); render(); renderDrawerScope(); toast('All data deleted');
       });
     };
@@ -2582,7 +2669,7 @@
         x += '<div class="field"><label>Colour theme</label><div class="theme-grid" id="themeSeg">' + THEMES.map(function (t) {
           var sw = t[4];
           return '<button type="button" data-v="' + t[0] + '" class="theme-opt' + (cur === t[0] ? ' on' : '') + '"><span class="th-prev" style="background:' + sw[0] + '"><i style="background:linear-gradient(135deg,' + sw[1] + ',' + sw[2] + ')"></i></span><span>' + esc(t[1]) + '</span></button>';
-        }).join('') + '</div></div>';
+        }).join('') + '</div><div class="hint">New in 2.6: Neon pulse, Midnight dial, Violet night and Soft indigo (gradient cards, ring charts with glow). “Classic” keeps the original look (light or dark with your phone). Saved on this device.</div></div>';
         x += '<div class="field"><label>Back button</label><div class="card soft yn-note">🚪 Back closes popups and returns to the previous screen. On the Home dashboard it always asks <b>“Exit Dugar Portfolio?”</b> with <b>Yes</b> / <b>No</b> (also in the installed app). Menu › Exit app asks the same.</div></div>';
         x += '<div class="field"><label>Advances / declines view</label><div class="seg" id="brView"><button type="button" data-v="heat" class="' + (breadthView() === 'heat' ? 'on' : '') + '">🔥 Heatmap</button><button type="button" data-v="table" class="' + (breadthView() === 'table' ? 'on' : '') + '">📋 Column list</button></div><div class="hint">What you see when you tap the Advances / declines tile on the dashboard.</div></div>';
         x += '<div class="row between toggle-row"><div><b>Auto-refresh prices</b><div class="hint">' + (WEB ? 'Every 5 min' : 'Every 60 s') + ' during NSE hours (9:15–15:30 IST, Mon–Fri)</div></div><label class="switch"><input type="checkbox" id="autoRf"' + (S.settings.autoRefresh ? ' checked' : '') + '><span></span></label></div>';
@@ -2647,22 +2734,51 @@
     return parts.join('<br>');
   }
   function openSecurity() {
-    openSheet('Security & app PIN', function (body) {
+    openSheet('Security, PIN & fingerprint', function (body) {
       function draw() {
         var on = !!(S.settings.pin && S.settings.pin.hash);
-        var x = '<div class="card soft"><b>' + (on ? '🔒 App PIN is on' : '🔓 No app PIN') + '</b><div class="hint">' + (on ? 'The PIN is required to open any person\'s profile and documents. It unlocks for 5 minutes.' : 'Set a 4–8 digit PIN to protect profiles (PAN, Aadhaar, bank accounts, documents).') + '</div></div>';
+        var bioOn = !!(window.Secure && Secure.bio.enrolled());
+        var x = '<div class="card soft"><b>' + (on ? '🔒 App PIN is on' : '🔓 No app PIN') + '</b><div class="hint">' + (on ? 'The PIN is required to open any person\'s profile and documents' + (S.settings.lockOnOpen ? ', and to open the app' : '') + '. It unlocks for 5 minutes.' : 'Set a 4–8 digit PIN to protect profiles (PAN, Aadhaar, bank accounts, documents).') + '</div></div>';
         x += on ? '<div class="row"><button class="btn ghost grow" id="pinChange">Change PIN</button><button class="btn danger grow" id="pinOff">Turn off PIN</button></div><button class="btn ghost block mt" id="pinLock">Lock now</button>' : '<button class="btn block" id="pinSet">Set app PIN</button>';
-        x += '<p class="hint mt">The PIN is stored only as a salted PBKDF2 hash on this device. It is a privacy lock for the app screen: it does not encrypt the browser storage, so keep the device itself locked. If you forget the PIN, turn it off by restoring a backup made without it, or delete the site data. Masked numbers (PAN, Aadhaar, accounts) are shown in full only when tapped and hide again after 20 seconds.</p>';
+        if (on) {
+          x += '<div class="section-title">Fingerprint / Face ID</div>';
+          x += '<div class="row between toggle-row"><div><b>Unlock with fingerprint / Face ID</b><div class="hint" id="bioHint">Uses this device\'s own fingerprint, face or screen lock (WebAuthn, nothing leaves the device). The PIN always keeps working, so you can never be locked out.</div></div><label class="switch"><input type="checkbox" id="bioTg"' + (bioOn ? ' checked' : '') + '><span></span></label></div>';
+          x += '<div class="row between toggle-row"><div><b>Ask when the app opens</b><div class="hint">PIN or fingerprint when Dugar Portfolio starts and after 5 minutes in the background.</div></div><label class="switch"><input type="checkbox" id="lockOpen"' + (S.settings.lockOnOpen ? ' checked' : '') + '><span></span></label></div>';
+          if (bioOn && window.Secure && Secure.vault.exists()) x += '<button class="btn ghost block mt" id="bioVault">' + (Secure.vault.hasBio() ? '🔑 Fingerprint also unlocks API keys ✓ (tap to unlink)' : '🔑 Also unlock API keys with fingerprint') + '</button>';
+        } else x += '<div class="card soft hint mt">Set a PIN first to turn on fingerprint / Face ID unlock (the PIN stays as the fallback).</div>';
+        x += '<p class="hint mt">The PIN is stored only as a salted PBKDF2 hash on this device. It is a privacy lock for the app screen: it does not encrypt the browser storage, so keep the device itself locked. API keys and encrypted backups use their own passphrase (AES-256-GCM). If you forget the PIN, delete this site\'s data in the browser and restore a backup. Masked numbers (PAN, Aadhaar, accounts) are shown in full only when tapped and hide again after 20 seconds.</p>';
         body.innerHTML = x;
         if ($('#pinSet', body)) $('#pinSet', body).onclick = function () { newPin(draw); };
         if ($('#pinChange', body)) $('#pinChange', body).onclick = function () { requirePinFresh(function () { newPin(draw); }); };
-        if ($('#pinOff', body)) $('#pinOff', body).onclick = function () { requirePinFresh(function () { delete S.settings.pin; save(); unlockedUntil = 0; toast('PIN turned off'); draw(); render(true); }); };
-        if ($('#pinLock', body)) $('#pinLock', body).onclick = function () { unlockedUntil = 0; toast('Locked'); };
+        if ($('#pinOff', body)) $('#pinOff', body).onclick = function () { requirePinFresh(function () { delete S.settings.pin; S.settings.lockOnOpen = false; if (window.Secure) Secure.bio.remove(); save(); unlockedUntil = 0; toast('PIN turned off (fingerprint unlock removed too)'); draw(); render(true); }); };
+        if ($('#pinLock', body)) $('#pinLock', body).onclick = function () { unlockedUntil = 0; if (window.Secure) Secure.vault.lock(); toast('Locked'); if (S.settings.lockOnOpen) { closeTop(); showAppLock(); } };
+        var tg = $('#bioTg', body);
+        if (tg) {
+          if (window.Secure) Secure.bio.supported().then(function (ok) { if (!ok && !bioOn) { tg.disabled = true; var hh = $('#bioHint', body); if (hh) hh.innerHTML = 'Not available here: this browser / device does not offer fingerprint or Face ID to websites (needs Chrome, Edge or Safari with a screen lock set, and the https app address). The PIN keeps working.'; } });
+          tg.onchange = function () {
+            var want = tg.checked; draw();
+            if (!want) return confirmBox('Remove fingerprint / Face ID unlock from this device? The PIN keeps working.', function () { Secure.bio.remove(); toast('Fingerprint unlock removed'); draw(); });
+            requirePinFresh(function () {
+              Secure.bio.enrol({ displayName: 'Dugar Portfolio (this device)' }).then(function (rec) {
+                toast('Fingerprint / Face ID unlock is on');
+                draw();
+                if (rec.prf && Secure.vault.isUnlocked()) confirmBox('Also unlock your API keys with the fingerprint?', function () { Secure.vault.linkBio().then(function () { toast('API keys: fingerprint unlock on'); draw(); }, function (e) { toast(e.message); }); });
+              }, function (e) { toast(e.message); draw(); });
+            });
+          };
+        }
+        var lo = $('#lockOpen', body);
+        if (lo) lo.onchange = function () { S.settings.lockOnOpen = lo.checked; save(); toast(lo.checked ? 'The app will ask for the PIN when it opens' : 'No lock when the app opens'); draw(); };
+        var bv = $('#bioVault', body);
+        if (bv) bv.onclick = function () {
+          if (Secure.vault.hasBio()) { Secure.vault.unlinkBio(); toast('API keys: passphrase only'); return draw(); }
+          unlockKeys(function () { Secure.vault.linkBio().then(function () { toast('API keys: fingerprint unlock on'); draw(); }, function (e) { toast(e.message); }); });
+        };
       }
       draw();
     }, '', { size: 'form' });
   }
-  function requirePinFresh(cb) { unlockedUntil = 0; requirePin('Confirm your current PIN.', cb); }
+  function requirePinFresh(cb) { unlockedUntil = 0; requirePin('Confirm your current PIN.', cb, { pinOnly: true }); }
   function newPin(done) {
     pinPrompt('New PIN', '4–8 digits', function (pin, close1) {
       close1();
@@ -2672,13 +2788,77 @@
       });
     });
   }
+  // ---------------- 2.6: encrypted backups (local file + Dropbox app folder) ----------------
+  function dbxConnected() { try { return localStorage.getItem('fp_dbx_on') === '1'; } catch (e) { return false; } }
+  function buildBackupObj(withDocs, withKeys) {
+    var d = new Date();
+    var obj = { app: 'DugarPortfolio', version: C.STATE_VERSION, appVersion: APP_VERSION, exportedAt: d.toISOString(), state: S };
+    if (withKeys && window.Secure) { var rec = Secure.vault.exportRecord(); if (rec) obj.secure = rec; } // stays encrypted with the key-vault passphrase
+    return (withDocs && window.Vault ? Vault.exportDocs().then(function (docs) { obj.docs = docs; }) : Promise.resolve()).then(function () { return obj; });
+  }
+  function encryptBackup(obj, pass) {
+    return Secure.crypto.encryptText(JSON.stringify(obj), pass, { app: 'DugarPortfolio', appVersion: APP_VERSION, exportedAt: obj.exportedAt, hasDocs: !!obj.docs, hasKeys: !!obj.secure });
+  }
+  function askBackupPass(cb) {
+    passPrompt('Backup passphrase', 'The backup is encrypted on this device with this passphrase (AES-256-GCM). You need it to restore. It is not saved anywhere.', { confirm: true, min: 8, okText: 'Encrypt' }, cb);
+  }
+  // restore an encrypted envelope: ask the passphrase, decrypt locally, then hand the JSON to onPlain(text)
+  function decryptBackupFlow(env, onPlain) {
+    passPrompt('Restore encrypted backup', 'Enter the passphrase used when this backup was made' + (env.exportedAt ? ' (' + String(env.exportedAt).slice(0, 10) + ')' : '') + '.', { okText: 'Decrypt' }, function (pass, done) {
+      Secure.crypto.decryptText(env, pass).then(function (plain) { done(); onPlain(plain); }, function (e) { done(e.message); });
+    });
+  }
+  function withDropbox(fn) {
+    unlockKeys(function () {
+      var cfg = Secure.vault.get().dropbox || {};
+      LiveData.Dropbox.token(cfg).then(function (r) {
+        var p = r.updates ? (function () { var d = Secure.vault.get(); Object.assign(d.dropbox, r.updates); return Secure.vault.put(d); })() : Promise.resolve();
+        return p.then(function () { return fn(r.token, cfg); });
+      }).catch(function (e) { toast('Dropbox: ' + e.message); });
+    });
+  }
+  function dropboxSetup(onDone) {
+    var ensureVault = function (cb) {
+      if (Secure.vault.exists()) return unlockKeys(cb);
+      passPrompt('Create key vault', 'Dropbox access is stored encrypted in the key vault. Choose its passphrase (8+ characters).', { confirm: true, min: 8, okText: 'Create' }, function (pass, done) { Secure.vault.setup(pass).then(function () { done(); cb(); }, function (e) { done(e.message); }); });
+    };
+    picker('Connect your Dropbox', [
+      { label: '🔗 Sign in with my Dropbox app (PKCE)', sub: 'Uses your own app key (App folder access). Recommended: refreshes by itself.', value: 'oauth' },
+      { label: '📋 Paste an access token', sub: 'Generated in your Dropbox app console. Short-lived tokens expire after ~4 hours.', value: 'token' }
+    ], function (how) {
+      ensureVault(function () {
+        if (how === 'token') return passPrompt('Dropbox access token', 'From dropbox.com/developers/apps › your app › Generate access token. Stored encrypted on this device.', { okText: 'Save', placeholder: 'sl.…' }, function (tok, done) {
+          tok = tok.trim(); var d = Secure.vault.get(); d.dropbox = { mode: 'token', token: tok };
+          Secure.vault.put(d).then(function () { localStorage.setItem('fp_dbx_on', '1'); done(); toast('Dropbox connected'); if (onDone) onDone(); }, function (e) { done(e.message); });
+        });
+        passPrompt('Dropbox app key', 'Create a free app at dropbox.com/developers/apps (Scoped access › App folder; permissions files.content.write + files.content.read). Add this redirect URI in its settings: ' + LiveData.Dropbox.redirectUri(), { okText: 'Continue', placeholder: 'App key' }, function (key, done) {
+          LiveData.Dropbox.startAuth(key.trim()).then(function (url) { done(); location.href = url; }, function (e) { done(e.message); });
+        });
+      });
+    });
+  }
+  // back from Dropbox with ?code=: unlock the vault, swap the code for tokens, save them encrypted
+  function finishDropboxAuth() {
+    if (!window.LiveData) return;
+    var pend = LiveData.Dropbox.pending(); if (!pend) return;
+    setTab('settings');
+    unlockKeys(function () {
+      LiveData.Dropbox.finishAuth(pend).then(function (tk) {
+        var d = Secure.vault.get(); d.dropbox = tk; return Secure.vault.put(d);
+      }).then(function () { localStorage.setItem('fp_dbx_on', '1'); LiveData.Dropbox.clearPending(); toast('Dropbox connected'); openBackup(); }, function (e) { LiveData.Dropbox.clearPending(); toast('Dropbox sign-in failed: ' + e.message); });
+    });
+  }
   function openBackup() {
-    openSheet('Backup & restore', function (body) {
-      var x = '<div class="card soft"><b>Export backup</b><div class="hint">Persons, folders, holdings, profiles and settings in one JSON file' + '.</div>';
+    openSheet('Privacy, backup & restore', function (body) {
+      var x = '<div class="card soft hint">🔒 Everything stays on this device (browser storage + IndexedDB for documents). Nothing is public. Backups below are encrypted here before they leave the device; only you have the passphrase.</div>';
+      x += '<div class="card soft"><b>🔐 Encrypted backup file (recommended)</b><div class="hint">Same content as the JSON backup, encrypted with your passphrase (AES-256-GCM, PBKDF2). Safe to keep in Drive, email or WhatsApp.</div><label class="row check-row"><input type="checkbox" id="bkKeys" checked> <span>Include the API-key vault <small class="muted">(stays locked with its own passphrase)</small></span></label><button class="btn block" id="encExport" type="button">Download encrypted backup (.dpbk)</button><button class="btn ghost block mt" id="encShare" type="button">Share encrypted backup</button></div>';
+      x += '<div class="card soft"><b>☁️ Dropbox (your own private app folder)</b><div class="hint" id="dbxStat">' + (dbxConnected() ? 'Connected. Backups go to Apps › <i>your app</i> as encrypted .dpbk files.' : 'Not connected. Optional: uses your own Dropbox app; the file is encrypted before upload.') + '</div>' +
+        (dbxConnected() ? '<button class="btn block mt" id="dbxUp" type="button">⬆ Back up to Dropbox now</button><button class="btn ghost block mt" id="dbxDown" type="button">⬇ Restore from Dropbox</button><button class="btn ghost block mt" id="dbxOff" type="button">Disconnect Dropbox</button>' : '<button class="btn ghost block mt" id="dbxOn" type="button">Connect Dropbox</button>') + '</div>';
+      x += '<div class="card soft"><b>Export backup (plain JSON)</b><div class="hint">Persons, folders, holdings, profiles and settings in one JSON file' + '.</div>';
       x += '<label class="row check-row"><input type="checkbox" id="bkDocs"> <span>Include documents <small class="muted" id="bkDocInfo">(checking…)</small></span></label>';
       x += '<button class="btn block" id="exportBtn">Download backup (JSON)</button><button class="btn ghost block mt" id="shareBtn">Share / save to Drive or WhatsApp</button><button class="btn ghost block mt" id="copyBtn">Copy backup as text</button><button class="btn ghost block mt" id="exportCsv">Export holdings (CSV)</button><div class="hint mt">If download does nothing (common inside in-app browsers), use Share or Copy.</div></div>';
-      x += '<div class="card soft"><b>Restore</b><div class="hint">Works with backups from this app and the older Family Portfolio app (they are upgraded automatically). Replaces the data on this device.</div><button class="btn ghost block mt" id="restoreBtn">Restore from backup file</button><input type="file" id="restoreIn" accept=".json,.txt,application/json,text/*" hidden><button class="btn ghost block mt" id="pasteBtn">Paste backup text</button><textarea id="pasteIn" rows="5" placeholder="Paste the copied backup text here" style="display:none;width:100%;margin-top:8px"></textarea><button class="btn block mt" id="pasteGo" style="display:none">Restore pasted backup</button></div>';
-      x += '<p class="hint">⚠️ The backup file contains profile details (PAN, Aadhaar, bank accounts) in readable form. Keep it private (e.g. your own Google Drive), never share it.</p>';
+      x += '<div class="card soft"><b>Restore</b><div class="hint">Works with backups from this app and the older Family Portfolio app (they are upgraded automatically). Replaces the data on this device.</div><button class="btn ghost block mt" id="restoreBtn">Restore from backup file</button><input type="file" id="restoreIn" accept=".json,.txt,.dpbk,application/json,application/octet-stream,text/*" hidden><button class="btn ghost block mt" id="pasteBtn">Paste backup text</button><textarea id="pasteIn" rows="5" placeholder="Paste the copied backup text here" style="display:none;width:100%;margin-top:8px"></textarea><button class="btn block mt" id="pasteGo" style="display:none">Restore pasted backup</button></div>';
+      x += '<p class="hint">⚠️ The plain JSON backup contains profile details (PAN, Aadhaar, bank accounts) in readable form; prefer the encrypted backup. Restore accepts both (.dpbk and .json).</p>';
       body.innerHTML = x;
       if (window.Vault) Vault.listDocs().then(function (l) { var sz = l.reduce(function (a, d) { return a + (d.size || 0); }, 0); $('#bkDocInfo', body).textContent = '(' + l.length + ' file' + (l.length === 1 ? '' : 's') + ', ' + fmtSize(sz) + (sz > 20 * 1048576 ? ', large' : '') + ')'; if (!l.length) $('#bkDocs', body).disabled = true; }).catch(function () { $('#bkDocInfo', body).textContent = '(unavailable)'; });
       function buildBackup() {
@@ -2719,6 +2899,50 @@
         saveFile('dugar-portfolio-' + C.isoDate(new Date()) + '.csv', 'text/csv', lines.join('\n'));
       };
       $('#restoreBtn', body).onclick = function () { $('#restoreIn', body).click(); };
+      var encBuild = function (cb) {
+        if (!window.Secure) return toast('Encryption is not available in this browser');
+        askBackupPass(function (pass, done) {
+          buildBackupObj($('#bkDocs', body).checked, $('#bkKeys', body).checked).then(function (obj) { return encryptBackup(obj, pass); }).then(function (env) { done(); cb(JSON.stringify(env), 'dugar-portfolio-' + C.isoDate(new Date()) + '.dpbk'); }, function (e) { done(e.message); });
+        });
+      };
+      $('#encExport', body).onclick = function () { encBuild(function (text, name) { saveFile(name, 'application/octet-stream', text); toast('Encrypted backup saved'); }); };
+      $('#encShare', body).onclick = function () {
+        encBuild(function (text, name) {
+          var f = null; try { f = new File([text], name, { type: 'application/octet-stream' }); } catch (e) { }
+          if (f && navigator.canShare && navigator.canShare({ files: [f] })) return navigator.share({ files: [f], title: 'Dugar Portfolio encrypted backup' }).catch(function () { });
+          saveFile(name, 'application/octet-stream', text);
+        });
+      };
+      if ($('#dbxOn', body)) $('#dbxOn', body).onclick = function () { dropboxSetup(function () { closeTop(); openBackup(); }); };
+      if ($('#dbxOff', body)) $('#dbxOff', body).onclick = function () {
+        confirmBox('Disconnect Dropbox on this device? Files already in your Dropbox stay there.', function () {
+          var fin = function () { localStorage.removeItem('fp_dbx_on'); toast('Dropbox disconnected'); closeTop(); openBackup(); };
+          if (!window.Secure || !Secure.vault.isUnlocked()) return unlockKeys(function () { var d = Secure.vault.get(); d.dropbox = {}; Secure.vault.put(d).then(fin); });
+          var d = Secure.vault.get(), cfg = d.dropbox || {}; d.dropbox = {};
+          if (cfg.mode === 'oauth' && cfg.access) LiveData.Dropbox.revoke(cfg.access);
+          Secure.vault.put(d).then(fin);
+        });
+      };
+      if ($('#dbxUp', body)) $('#dbxUp', body).onclick = function () {
+        withDropbox(function (token) {
+          askBackupPass(function (pass, done) {
+            buildBackupObj($('#bkDocs', body).checked, $('#bkKeys', body).checked).then(function (obj) { return encryptBackup(obj, pass); }).then(function (env) {
+              var name = '/dugar-portfolio-' + C.isoDate(new Date()) + '.dpbk';
+              return LiveData.Dropbox.upload(token, name, JSON.stringify(env)).then(function (r) { done(); toast('Uploaded to Dropbox: ' + (r.name || name)); var d = Secure.vault.get(); d.dropbox.lastBackup = Date.now(); Secure.vault.put(d); });
+            }).catch(function (e) { done(e.message); });
+          });
+        });
+      };
+      if ($('#dbxDown', body)) $('#dbxDown', body).onclick = function () {
+        withDropbox(function (token) {
+          LiveData.Dropbox.list(token).then(function (files) {
+            if (!files.length) return toast('No backups in your Dropbox app folder yet');
+            picker('Restore which backup?', files.slice(0, 15).map(function (f) { return { label: f.name, sub: String(f.server_modified || '').replace('T', ' ').replace('Z', ' UTC') + ' · ' + fmtSize(f.size || 0), value: f.path_lower || ('/' + f.name) }; }), function (path) {
+              LiveData.Dropbox.download(token, path).then(restoreText, function (e) { toast('Dropbox: ' + e.message); });
+            });
+          }, function (e) { toast('Dropbox: ' + e.message); });
+        });
+      };
       $('#restoreIn', body).onchange = function (e) {
         var f = e.target.files[0]; e.target.value = ''; if (!f) return;
         readAsText(f).then(restoreText).catch(function (e2) { toast('Could not read backup: ' + e2.message); });
@@ -2726,12 +2950,15 @@
       function restoreText(t) {
         try {
           var a = t.indexOf('{'), z = t.lastIndexOf('}'); if (a > 0 || z < t.length - 1) t = t.slice(a, z + 1);
-          var obj = JSON.parse(t), err = C.validateBackup(obj);
+          var obj = JSON.parse(t);
+          if (window.Secure && Secure.crypto.isEnvelope(obj)) return decryptBackupFlow(obj, restoreText);
+          var err = C.validateBackup(obj);
           if (err) return toast('Invalid backup: ' + err);
           var st = JSON.parse(JSON.stringify(obj.state || obj)), docs = Array.isArray(obj.docs) ? obj.docs : null;
           var old = (st.version || 1) < C.STATE_VERSION;
           confirmBox('Replace current data with this backup (' + st.members.length + ' folders, ' + st.holdings.length + ' holdings' + (docs ? ', ' + docs.length + ' documents' : '') + (old ? ', older format: will be upgraded' : '') + ')?', function () {
-            S = C.migrate(st); C.setCustomBrokers(S.customBrokers || []); memberFilter = ''; personFilter = ''; unlockedUntil = 0; save(); applyTheme();
+            S = C.migrate(st); C.setCustomBrokers(S.customBrokers || []); memberFilter = ''; personFilter = ''; clsFilter = ''; unlockedUntil = 0; save(); applyTheme(); applyLayout();
+            if (obj.secure && window.Secure) { try { if (!Secure.vault.exists()) { Secure.vault.importRecord(obj.secure); toast('API-key vault restored (locked with its own passphrase)'); } else setTimeout(function () { confirmBox('This backup also has an API-key vault. Replace the keys on this device with it?', function () { Secure.vault.importRecord(obj.secure); toast('API-key vault restored'); render(true); }); }, 600); } catch (e3) { } }
             var p = docs && window.Vault ? Vault.importDocs(docs, true).then(function (n) { return n; }) : Promise.resolve(-1);
             p.then(function (n) { while (sheetStack.length) closeTop(); toast('Backup restored' + (n >= 0 ? ' · ' + n + ' documents' : '')); render(); renderDrawerScope(); refreshAll({ force: true }); })
               .catch(function (e2) { toast('Restored data, but documents failed: ' + e2.message); render(); });
@@ -2743,7 +2970,150 @@
   function openAbout() {
     openSheet('About', function (body) {
       setTimeout(function () { var hb = document.createElement('button'); hb.className = 'btn block mt'; hb.type = 'button'; hb.textContent = updateInfo ? '⬇ Update to ' + updateInfo.version : '🔄 Check for updates'; hb.onclick = function () { closeTop(); if (updateInfo) openUpdateSheet(); else checkForUpdate(true); }; body.appendChild(hb); }, 0);
-      body.innerHTML = '<div class="install-hero"><img src="icons/icon-192.png" alt=""><div><b>Dugar Portfolio ' + APP_VERSION + '</b><div class="hint">' + (WEB ? 'Web app (PWA)' : 'Android') + '</div></div></div><p class="hint">Prices: NSE India / BSE India where reachable, otherwise Yahoo Finance (unofficial, ~15 min delayed). MF NAV: mfapi.in / AMFI. Events: NSE. News: Google News. For information only, not investment advice.</p><p class="hint">All data stays on this device. Nothing is uploaded to any server; network requests only fetch public prices, NAVs and news.</p>';
+      body.innerHTML = '<div class="install-hero"><img src="icons/icon-192.png" alt=""><div><b>Dugar Portfolio ' + APP_VERSION + '</b><div class="hint">' + (WEB ? 'Web app (PWA)' : 'Android') + '</div></div></div><p class="hint">Prices: NSE India / BSE India where reachable, otherwise Yahoo Finance (unofficial, ~15 min delayed). MF NAV: mfapi.in / AMFI. Events: NSE. News: Google News. For information only, not investment advice.</p><p class="hint">All data stays on this device. Nothing is uploaded to any server; network requests only fetch public prices, NAVs and news. API keys you add are encrypted here and sent only to the provider / relay you set for them; Dropbox backup (optional) uploads a file encrypted on this device to your own app folder.</p>';
+    }, '', { size: 'form' });
+  }
+
+  // =====================================================================
+  // 2.6.0: API keys & live data (encrypted key vault on this device)
+  // =====================================================================
+  function apiKeysSummary() {
+    if (!window.Secure) return 'Not available in this browser';
+    if (!Secure.vault.exists()) return 'Add ICICI Breeze / NSE / BSE / custom keys for live prices';
+    if (!Secure.vault.isUnlocked()) return '🔒 Locked · tap to manage';
+    var ks = Secure.vault.get().keys, on = ks.filter(LiveData.usable).length;
+    return ks.length + ' key' + (ks.length === 1 ? '' : 's') + ' · ' + on + ' in use';
+  }
+  function maskSecret(v) { v = String(v || ''); if (!v) return '—'; return v.length <= 6 ? '••••' : v.slice(0, 3) + '••••' + v.slice(-3); }
+  function personNames(scope) {
+    if (!scope || scope === 'all') return 'Whole family (all persons)';
+    var n = (S.persons || []).filter(function (p) { return scope.indexOf(p.id) >= 0; }).map(function (p) { return p.name; });
+    return n.length ? n.join(', ') : 'No one selected';
+  }
+  function renderApiKeys(el) {
+    var x = '';
+    if (!window.Secure || !window.LiveData || !(window.crypto && crypto.subtle)) {
+      el.innerHTML = '<div class="card">This browser cannot encrypt data (needs https and a modern browser), so API keys cannot be stored here.</div>'; return;
+    }
+    x += '<div class="card soft hint">🔐 Keys are encrypted on this device with AES-256-GCM using a key derived from your vault passphrase (PBKDF2, 310 000 rounds). They are never uploaded anywhere: each key is sent only to the provider or relay URL you set for it. Every person and folder in the family uses the same keys for their prices.</div>';
+    if (!Secure.vault.exists()) {
+      x += '<div class="card"><h3>Set up the key vault</h3><p class="hint">Choose a passphrase (8+ characters) to encrypt your API keys. It is not stored anywhere: if you forget it, the keys have to be entered again (your portfolio is not affected).</p><button class="btn block" id="kvSetup" type="button">Create key vault</button></div>';
+      el.innerHTML = x + liveHelpHtml();
+      $('#kvSetup', el).onclick = function () {
+        passPrompt('Key-vault passphrase', 'Encrypts your API keys on this device.', { confirm: true, min: 8, okText: 'Create', note: 'Tip: a short sentence is easy to remember and strong.' }, function (pass, done) {
+          Secure.vault.setup(pass).then(function () { done(); toast('Key vault created'); render(true); }, function (e) { done(e.message); });
+        });
+      };
+      return;
+    }
+    if (!Secure.vault.isUnlocked()) {
+      x += '<div class="card"><h3>🔒 API keys are locked</h3><p class="hint">Unlock to view, add or use keys. Live prices with your keys run only while the vault is unlocked (until the app is closed or you lock it).</p><button class="btn block" id="kvUnlock" type="button">Unlock' + (Secure.vault.hasBio() ? ' (fingerprint or passphrase)' : '') + '</button></div>';
+      el.innerHTML = x + liveHelpHtml();
+      $('#kvUnlock', el).onclick = function () { unlockKeys(function () { render(true); }); };
+      return;
+    }
+    var d = Secure.vault.get();
+    x += '<div class="card"><h3>Your keys</h3>';
+    if (!d.keys.length) x += '<p class="muted small">No keys yet. Add ICICI Breeze, an NSE relay, BSE or any JSON quote API.</p>';
+    d.keys.forEach(function (k, i) {
+      var p = LiveData.provider(k.provider), st = LIVE.byKey[k.id], dl = LiveData.daysLeft(k);
+      var exp = k.expiry ? (LiveData.expired(k) ? '<span class="badge bad">expired ' + esc(k.expiry) + '</span>' : (dl <= 7 ? '<span class="badge warn">expires in ' + dl + ' d</span>' : '<span class="badge">until ' + esc(k.expiry) + '</span>')) : '';
+      x += '<div class="key-card' + (k.enabled === false ? ' off' : '') + '"><div class="key-head"><span class="prov">' + esc(p[1]) + '</span><div class="grow"><b>' + esc(k.label || p[1]) + '</b></div><label class="switch"><input type="checkbox" data-ken="' + esc(k.id) + '"' + (k.enabled !== false ? ' checked' : '') + '><span></span></label></div>';
+      x += '<div class="key-meta">' + (k.apiKey ? 'Key ' + esc(maskSecret(k.apiKey)) + ' · ' : '') + (k.apiSecret ? 'secret saved · ' : '') + (k.session ? 'session token saved' + (k.provider === 'breeze' && k.sessionDay ? ' (active ' + esc(k.sessionDay) + ')' : '') + ' · ' : '') + (k.relayUrl ? esc(String(k.relayUrl).replace(/^https?:\/\//, '').slice(0, 48)) + ' · ' : '') + 'For: ' + esc(personNames(k.scope)) + ' ' + exp + (i === 0 && d.keys.length > 1 ? ' <span class="badge">tried first</span>' : '') + '</div>';
+      if (st) x += '<div class="key-meta">Last run ' + clockIST(st.t) + ': ' + st.ok + ' priced' + (st.fail ? ', ' + st.fail + ' failed' : '') + (st.err ? '<br><span class="warn-t">' + esc(st.err) + '</span>' : '') + '</div>';
+      if (k.notes) x += '<div class="key-meta">📝 ' + esc(k.notes) + '</div>';
+      x += '<div class="key-actions"><button class="btn sm ghost" data-kedit="' + esc(k.id) + '" type="button">✎ Edit</button><button class="btn sm ghost" data-ktest="' + esc(k.id) + '" type="button">⚡ Test</button>' + (i > 0 ? '<button class="btn sm ghost" data-kup="' + esc(k.id) + '" type="button">↑ Try first</button>' : '') + '<button class="btn sm ghost" data-kdel="' + esc(k.id) + '" type="button">🗑 Delete</button></div><div class="pre-out" id="kout_' + esc(k.id) + '" hidden></div></div>';
+    });
+    x += '<button class="btn block" id="kAdd" type="button">+ Add API key</button></div>';
+    x += '<div class="card"><h3>Live data</h3><div class="hint">' + (LIVE.lastRun ? 'Last run ' + clockIST(LIVE.lastRun) + ': ' + LIVE.ok + ' stocks priced with your keys' + (LIVE.fail ? ', ' + LIVE.fail + ' left to the public routes (NSE / BSE / Yahoo)' : '') : 'Not run yet in this session.') + '</div><button class="btn block mt" id="kRefresh" type="button">⟳ Refresh prices now</button></div>';
+    x += '<div class="card"><h3>Vault</h3><div class="row gap wrap"><button class="btn ghost grow" id="kvLock" type="button">🔒 Lock keys now</button><button class="btn ghost grow" id="kvPass" type="button">Change passphrase</button></div>' + (Secure.bio.enrolled() ? '<button class="btn ghost block mt" id="kvBio" type="button">' + (Secure.vault.hasBio() ? '👆 Fingerprint unlock linked ✓ (tap to unlink)' : '👆 Unlock keys with fingerprint too') + '</button>' : '<p class="hint mt">Turn on fingerprint / Face ID in Settings › Security to unlock keys with it (where the browser supports it).</p>') + '<button class="btn danger block mt" id="kvReset" type="button">Delete all saved keys</button></div>';
+    el.innerHTML = x + liveHelpHtml();
+    $$('[data-ken]', el).forEach(function (c) { c.onchange = function () { saveKey(c.getAttribute('data-ken'), { enabled: c.checked }); }; });
+    $$('[data-kedit]', el).forEach(function (b) { b.onclick = function () { openKeyForm(b.getAttribute('data-kedit')); }; });
+    $$('[data-kdel]', el).forEach(function (b) { b.onclick = function () { confirmBox('Delete this key from the vault?', function () { var dd = Secure.vault.get(); dd.keys = dd.keys.filter(function (k) { return k.id !== b.getAttribute('data-kdel'); }); Secure.vault.put(dd).then(function () { toast('Key deleted'); render(true); }); }); }; });
+    $$('[data-kup]', el).forEach(function (b) { b.onclick = function () { var dd = Secure.vault.get(), id = b.getAttribute('data-kup'), k = dd.keys.filter(function (x) { return x.id === id; })[0]; dd.keys = [k].concat(dd.keys.filter(function (x) { return x.id !== id; })); Secure.vault.put(dd).then(function () { render(true); }); }; });
+    $$('[data-ktest]', el).forEach(function (b) {
+      b.onclick = function () {
+        var id = b.getAttribute('data-ktest'), k = Secure.vault.get().keys.filter(function (x) { return x.id === id; })[0], out = $('#kout_' + id, el);
+        out.hidden = false; out.textContent = 'Testing…';
+        LiveData.test(k, { bseCode: function (it) { return it.bse ? Promise.resolve(it.bse) : bseCode({ symbol: it.symbol, isin: it.isin }); } }).then(function (r) {
+          out.textContent = r.text;
+          if (r.updates && Object.keys(r.updates).length) saveKey(id, r.updates, true);
+        }, function (e) { out.textContent = '❌ ' + e.message; });
+      };
+    });
+    $('#kAdd', el).onclick = function () { openKeyForm(null); };
+    $('#kRefresh', el).onclick = function () { refreshAll({ force: true }).then(function () { render(true); }); };
+    $('#kvLock', el).onclick = function () { Secure.vault.lock(); toast('API keys locked'); render(true); };
+    $('#kvPass', el).onclick = function () { passPrompt('New key-vault passphrase', 'Re-encrypts the vault key. Your keys stay as they are.', { confirm: true, min: 8, okText: 'Change' }, function (pass, done) { Secure.vault.changePassphrase(pass).then(function () { done(); toast('Passphrase changed'); }, function (e) { done(e.message); }); }); };
+    if ($('#kvBio', el)) $('#kvBio', el).onclick = function () { if (Secure.vault.hasBio()) { Secure.vault.unlinkBio(); toast('Fingerprint unlinked from API keys'); render(true); } else Secure.vault.linkBio().then(function () { toast('API keys: fingerprint unlock on'); render(true); }, function (e) { toast(e.message); }); };
+    $('#kvReset', el).onclick = function () { confirmBox('Delete the key vault and every saved API key (and the Dropbox connection) from this device?', function () { Secure.vault.reset(); toast('Key vault deleted'); render(true); }); };
+  }
+  function liveHelpHtml() {
+    return '<details class="card"><summary><b>How live data works · limits</b></summary><div class="hint mt">' +
+      '<p><b>ICICI Breeze</b>: create an app at api.icicidirect.com (app key + secret). Each trading day open the Breeze login link, copy the <i>API session</i> value from the address you land on and paste it in the key\'s “Session token”: it is valid for that day only. The checksum is computed on this phone, so the secret is never sent. Breeze uses ICICI\'s own stock codes (e.g. RELIANCE = RELIND): add pairs in “Symbol map” when a stock does not price.</p>' +
+      '<p><b>NSE</b>: NSE has no public API keys and blocks browsers from other sites, so quotes go through your own relay (free Cloudflare Worker, script and steps in relay/README.md). NSE sometimes blocks cloud servers too; BSE / Yahoo then take over automatically.</p>' +
+      '<p><b>BSE</b>: tried directly from the browser first; bseindia.com normally refuses other sites (CORS), so add the relay URL to the key for reliable BSE prices.</p>' +
+      '<p><b>Relay security</b>: the relay accepts requests only from brassberrynine.github.io and only with your relay token. Order: your keys first (in list order), then the public NSE / BSE / Yahoo routes as before.</p></div></details>';
+  }
+  function saveKey(id, patch, quiet) {
+    var d = Secure.vault.get(), k = d.keys.filter(function (x) { return x.id === id; })[0];
+    if (!k) return Promise.resolve();
+    Object.assign(k, patch, { updated: Date.now() });
+    return Secure.vault.put(d).then(function () { if (!quiet) { toast('Saved'); render(true); } }, function (e) { toast(e.message); });
+  }
+  function openKeyForm(id) {
+    var d = Secure.vault.get(), old = id ? d.keys.filter(function (x) { return x.id === id; })[0] : null;
+    var k = Object.assign({ id: C.uid(), provider: 'breeze', label: '', apiKey: '', apiSecret: '', session: '', clientCode: '', relayUrl: '', relayToken: '', expiry: '', notes: '', codeMap: '', enabled: true, scope: 'all', created: Date.now() }, old || {});
+    openSheet(old ? 'Edit API key' : 'Add API key', function (body) {
+      function secretInp(fid, val, ph) { return '<div class="pass-wrap">' + inp(fid, val, 'password', 'autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + esc(ph || '') + '"') + '<button type="button" class="peek" data-peek="' + fid + '">Show</button></div>'; }
+      function draw() {
+        var p = LiveData.provider(k.provider);
+        var x = fld('Provider', '<select id="k_prov">' + LiveData.PROVIDERS.map(function (pp) { return '<option value="' + pp[0] + '"' + (k.provider === pp[0] ? ' selected' : '') + '>' + esc(pp[1]) + '</option>'; }).join('') + '</select>') + '<p class="hint" style="margin-top:-6px">' + esc(p[2]) + '</p>';
+        x += fld('Label', inp('k_label', k.label, 'text', 'placeholder="e.g. Rajiv · ICICI Breeze"'));
+        x += '<div class="grid2">' + fld(k.provider === 'breeze' ? 'App key (API key)' : 'API key', secretInp('k_key', k.apiKey)) + fld(k.provider === 'breeze' ? 'Secret key' : 'API secret', secretInp('k_secret', k.apiSecret, k.provider === 'breeze' ? 'stays on this device' : '')) + '</div>';
+        x += fld(k.provider === 'breeze' ? 'Session token (today\'s API session)' : 'Session / bearer token', secretInp('k_session', k.session, k.provider === 'breeze' ? 'from the Breeze login redirect' : 'optional'));
+        x += '<div class="grid2">' + fld('Client / app code', inp('k_client', k.clientCode, 'text', 'autocapitalize="off" spellcheck="false" placeholder="optional"')) + fld('Expiry date', inp('k_expiry', k.expiry, 'date')) + '</div>';
+        x += fld(k.provider === 'custom' ? 'Quote URL template' : 'Relay URL', inp('k_relay', k.relayUrl, 'url', 'autocapitalize="off" spellcheck="false" placeholder="' + (k.provider === 'custom' ? 'https://api.example.com/quote?s={symbol}&ex={exchange}' : 'https://dugar-relay.<you>.workers.dev') + '"'));
+        if (k.provider !== 'custom' || k.relayToken) x += fld('Relay token (shared secret)', secretInp('k_rtoken', k.relayToken, 'same value as RELAY_TOKEN on the relay'));
+        if (k.provider === 'breeze') x += fld('Symbol map (NSE symbol = ICICI code)', '<textarea id="k_map" rows="3" autocapitalize="characters" spellcheck="false" placeholder="RELIANCE=RELIND, INFY=INFTEC, HDFCBANK=HDFBAN">' + esc(k.codeMap || '') + '</textarea>');
+        x += fld('Notes', '<textarea id="k_notes" rows="2">' + esc(k.notes || '') + '</textarea>');
+        var all = !k.scope || k.scope === 'all';
+        x += fld('Use for', '<div class="check-list"><label><input type="checkbox" id="k_all"' + (all ? ' checked' : '') + '> Whole family (all persons)</label>' + (S.persons || []).map(function (pp) { return '<label class="k-person"' + (all ? ' hidden' : '') + '><input type="checkbox" data-kp="' + esc(pp.id) + '"' + (!all && k.scope.indexOf(pp.id) >= 0 ? ' checked' : '') + '> ' + esc(pp.name) + '</label>'; }).join('') + '</div>');
+        x += '<div class="row between toggle-row"><div><b>Enabled</b><div class="hint">Use this key for live prices</div></div><label class="switch"><input type="checkbox" id="k_on"' + (k.enabled !== false ? ' checked' : '') + '><span></span></label></div>';
+        x += '<div class="row gap"><button class="btn ghost grow" id="k_test" type="button">⚡ Test</button><button class="btn grow" id="k_save" type="button">' + (old ? 'Save' : 'Add key') + '</button></div><div class="pre-out" id="k_out" hidden></div>';
+        x += '<p class="hint mt">Encrypted on this device. Sent only to ' + (k.provider === 'custom' ? 'the URL above' : 'the relay above (and from there to ' + (k.provider === 'breeze' ? 'ICICI Breeze' : k.provider === 'nse' ? 'NSE India' : 'BSE India') + ')') + '.</p>';
+        body.innerHTML = x;
+        $('#k_prov', body).onchange = function () { read(); k.provider = this.value; draw(); };
+        $('#k_all', body).onchange = function () { $$('.k-person', body).forEach(function (l) { l.hidden = $('#k_all', body).checked; }); };
+        $$('[data-peek]', body).forEach(function (b) { b.onclick = function () { var i = $('#' + b.getAttribute('data-peek'), body); i.type = i.type === 'password' ? 'text' : 'password'; b.textContent = i.type === 'password' ? 'Show' : 'Hide'; }; });
+        $('#k_test', body).onclick = function () {
+          read(); var out = $('#k_out', body); out.hidden = false; out.textContent = 'Testing…';
+          LiveData.test(k, { bseCode: function (it) { return it.bse ? Promise.resolve(it.bse) : bseCode({ symbol: it.symbol, isin: it.isin }); } }).then(function (r) { out.textContent = r.text; Object.assign(k, r.updates || {}); }, function (e) { out.textContent = '❌ ' + e.message; });
+        };
+        $('#k_save', body).onclick = function () {
+          read();
+          if (k.relayUrl && !/^https:\/\//i.test(k.relayUrl) && !/^http:\/\/(localhost|127\.0\.0\.1)/i.test(k.relayUrl)) return toast('The relay / API URL must start with https://');
+          if (k.provider === 'breeze' && !k.apiKey) return toast('Breeze needs the app key');
+          if (k.scope !== 'all' && !k.scope.length) return toast('Choose at least one person, or Whole family');
+          var dd = Secure.vault.get(), i = -1;
+          dd.keys.forEach(function (x, n) { if (x.id === k.id) i = n; });
+          k.updated = Date.now();
+          if (k.provider === 'breeze' && old && old.session !== k.session) { delete k.sessionB64; delete k.sessionDay; delete k.sessionFor; }
+          if (i >= 0) dd.keys[i] = k; else dd.keys.push(k);
+          Secure.vault.put(dd).then(function () { closeTop(); toast(old ? 'Key saved' : 'Key added'); render(true); }, function (e) { toast(e.message); });
+        };
+      }
+      function read() {
+        var g = function (fid) { var e = $('#' + fid, body); return e ? e.value.trim() : undefined; };
+        k.label = g('k_label') || ''; k.apiKey = g('k_key') || ''; k.apiSecret = g('k_secret') || ''; k.session = g('k_session') || '';
+        k.clientCode = g('k_client') || ''; k.expiry = g('k_expiry') || ''; k.relayUrl = (g('k_relay') || '').replace(/\/+$/, '');
+        if ($('#k_rtoken', body)) k.relayToken = g('k_rtoken') || '';
+        if ($('#k_map', body)) k.codeMap = g('k_map') || '';
+        k.notes = g('k_notes') || ''; k.enabled = $('#k_on', body).checked;
+        k.scope = $('#k_all', body).checked ? 'all' : $$('[data-kp]', body).filter(function (c) { return c.checked; }).map(function (c) { return c.getAttribute('data-kp'); });
+      }
+      draw();
     }, '', { size: 'form' });
   }
 
@@ -2895,8 +3265,10 @@
       x += '<button type="button" class="ds-chip' + (personFilter === p.id ? ' on' : '') + '" data-scope="p:' + esc(p.id) + '"><i class="dot" style="background:' + esc(p.color || '#999') + '"></i>' + esc(p.name) + '</button>';
     });
     if (memberFilter) x += '<button type="button" class="ds-chip on" data-scope="f:' + esc(memberFilter) + '">📁 ' + esc(scopeName()) + '</button>';
+    x += '</div><div class="ds-label ds-label2">Asset type</div><div class="ds-chips ds-cls">' + VIEW_CLS.map(function (c) { return '<button type="button" class="ds-chip' + (clsFilter === c[0] ? ' on' : '') + '" data-vcls="' + c[0] + '">' + (c[0] ? c[1] : '🧩 All') + '</button>'; }).join('');
     box.innerHTML = x + '</div>';
     $$('[data-scope]', box).forEach(function (b) { b.onclick = function () { applyScopeValue(b.getAttribute('data-scope')); if (drawerIsOverlay()) closeDrawer(); }; });
+    $$('[data-vcls]', box).forEach(function (b) { b.onclick = function () { var c = b.getAttribute('data-vcls'); if ((tab === 'stocks' || tab === 'mfs' || tab === 'fds') && c) { clsFilter = c; setTab('dashboard'); renderDrawerScope(); } else setClsFilter(c); if (drawerIsOverlay()) closeDrawer(); }; });
   }
   function applyScopeValue(v) {
     if (!v) setScope('', '');
@@ -2913,7 +3285,8 @@
     });
     var orphan = S.members.filter(function (m) { return !person(m.personId); });
     orphan.forEach(function (m) { opts.push({ label: m.name, sub: 'No person', value: 'f:' + m.id, on: memberFilter === m.id }); });
-    picker('Show portfolio of', opts, applyScopeValue);
+    if (tab !== 'stocks' && tab !== 'mfs' && tab !== 'fds') VIEW_CLS.forEach(function (c) { opts.push({ label: 'Asset type: ' + (c[0] ? viewClsLabel(c[0]) : 'All'), sub: c[0] ? 'Only ' + viewClsLabel(c[0]).toLowerCase() + ', combined with the person above' : 'Stocks, funds, FDs and the rest', value: 'c:' + c[0], on: clsFilter === c[0] }); });
+    picker('Show portfolio of', opts, function (v) { if (String(v).indexOf('c:') === 0) setClsFilter(v.slice(2)); else applyScopeValue(v); });
   }
   var KINDS = [['demat', 'Demat / broking'], ['mf', 'Mutual funds'], ['fd', 'Fixed deposits'], ['other', 'Other (PPF, EPF, gold…)']];
   function kindLabel(k) { return (KINDS.filter(function (x) { return x[0] === k; })[0] || KINDS[0])[1]; }
@@ -3033,33 +3406,110 @@
   // ---------------- profiles (sensitive; optional PIN) ----------------
   var unlockedUntil = 0;
   document.addEventListener('visibilitychange', function () { if (document.hidden) unlockedUntil = Math.min(unlockedUntil, Date.now() + 60000); });
-  function requirePin(reason, cb) {
+  function bioAvailable() { return !!(window.Secure && Secure.bio.enrolled() && S.settings.pin && S.settings.pin.hash); }
+  function requirePin(reason, cb, o) {
+    o = o || {};
     var rec = S.settings.pin;
-    if (!rec || !rec.hash || Date.now() < unlockedUntil) return cb();
+    if (!rec || !rec.hash || (!o.pinOnly && Date.now() < unlockedUntil)) return cb();
+    var ok = function () { unlockedUntil = Date.now() + 5 * 60000; cb(); };
     pinPrompt('Enter app PIN', reason, function (pin, done) {
-      Vault.checkPin(pin, rec).then(function (ok) {
-        if (!ok) return done('Wrong PIN');
-        unlockedUntil = Date.now() + 5 * 60000; done(); cb();
+      Vault.checkPin(pin, rec).then(function (good) {
+        if (!good) return done('Wrong PIN');
+        done(); ok();
       }).catch(function (e) { done(e.message); });
-    });
+    }, { bio: !o.pinOnly && bioAvailable() ? function () { return Secure.bio.verify(); } : null, autoBio: true, bioDone: ok });
   }
-  function pinPrompt(title, sub, onEnter) {
-    var bg = document.createElement('div'); bg.className = 'modal-bg';
-    bg.innerHTML = '<div class="modal pin-modal"><div class="pin-ic">🔒</div><h3>' + esc(title) + '</h3><div class="hint">' + esc(sub || '') + '</div><input id="pinIn" type="password" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="••••" aria-label="PIN"><div class="pin-err" id="pinErr"></div><div class="row"><button class="btn ghost grow" id="pinCancel" type="button">Cancel</button><button class="btn grow" id="pinOk" type="button">Unlock</button></div></div>';
+  // opts: { bio: fn -> Promise (fingerprint / face), autoBio, bioDone, lockScreen (full screen, cannot be dismissed) }
+  function pinPrompt(title, sub, onEnter, opts) {
+    opts = opts || {};
+    var bg = document.createElement('div'); bg.className = 'modal-bg' + (opts.lockScreen ? ' lock-screen' : '');
+    bg.innerHTML = '<div class="modal pin-modal" role="dialog" aria-modal="true">' + (opts.lockScreen ? '<img class="lock-logo" src="icons/icon-192.png" alt="">' : '<div class="pin-ic">🔒</div>') + '<h3>' + esc(title) + '</h3><div class="hint">' + esc(sub || '') + '</div>' +
+      (opts.bio ? '<button class="btn block bio-btn" id="pinBio" type="button">👆 Use fingerprint / Face ID</button><div class="hint">or enter your PIN</div>' : '') +
+      '<input id="pinIn" type="password" inputmode="numeric" autocomplete="off" maxlength="8" placeholder="••••" aria-label="PIN"><div class="pin-err" id="pinErr"></div><div class="row">' + (opts.lockScreen ? '' : '<button class="btn ghost grow" id="pinCancel" type="button">Cancel</button>') + '<button class="btn grow" id="pinOk" type="button">Unlock</button></div>' +
+      (opts.lockScreen ? '<div class="lock-help">Forgot the PIN? Clearing this site\'s data in the browser removes the lock and the data on this device; restore it from your backup.</div>' : '') + '</div>';
     document.body.appendChild(bg);
     var entry = { modal: true, close: function () { bg.remove(); } };
-    sheetStack.push(entry);
+    if (!opts.lockScreen) sheetStack.push(entry);
     function close() { var i = sheetStack.indexOf(entry); if (i >= 0) sheetStack.splice(i, 1); bg.remove(); }
-    var input = $('#pinIn', bg); setTimeout(function () { input.focus(); }, 50);
+    var input = $('#pinIn', bg); setTimeout(function () { if (!opts.bio) input.focus(); }, 50);
     function go() {
       var v = input.value.trim(); if (!/^\d{4,8}$/.test(v)) { $('#pinErr', bg).textContent = 'PIN is 4–8 digits'; return; }
       $('#pinOk', bg).disabled = true;
       onEnter(v, function (err) { $('#pinOk', bg).disabled = false; if (err) { $('#pinErr', bg).textContent = err; input.value = ''; input.focus(); } else close(); });
     }
+    var bioBusy = false;
+    function tryBio(auto) {
+      if (!opts.bio || bioBusy) return;
+      bioBusy = true; $('#pinErr', bg).textContent = '';
+      opts.bio().then(function () { bioBusy = false; close(); if (opts.bioDone) opts.bioDone(); }, function (e) {
+        bioBusy = false;
+        if (!document.body.contains(bg)) return;
+        $('#pinErr', bg).textContent = auto && /cancel|timed out/i.test(e.message) ? 'Tap 👆 to try again, or enter your PIN' : e.message + ' · use your PIN';
+        input.focus();
+      });
+    }
+    if (opts.bio) { $('#pinBio', bg).onclick = function () { tryBio(false); }; if (opts.autoBio) setTimeout(function () { tryBio(true); }, 250); }
     $('#pinOk', bg).onclick = go;
     input.onkeydown = function (e) { if (e.key === 'Enter') go(); };
-    $('#pinCancel', bg).onclick = close;
+    if (!opts.lockScreen) { $('#pinCancel', bg).onclick = close; bg.onclick = function (e) { if (e.target === bg) close(); }; }
+    return { close: close, el: bg };
+  }
+  // 2.6: optional lock when the app opens (and after 5 minutes in the background). PIN always works; fingerprint optional.
+  var appLocked = false, hiddenAt = 0;
+  function showAppLock() {
+    if (appLocked || !(S.settings.lockOnOpen && S.settings.pin && S.settings.pin.hash)) return;
+    appLocked = true; document.body.classList.add('app-locked');
+    var unlock = function () { appLocked = false; document.body.classList.remove('app-locked'); unlockedUntil = Date.now() + 5 * 60000; };
+    pinPrompt('Dugar Portfolio is locked', bioAvailable() ? 'Use your fingerprint / Face ID or enter the app PIN' : 'Enter your app PIN', function (pin, done) {
+      Vault.checkPin(pin, S.settings.pin).then(function (good) { if (!good) return done('Wrong PIN'); done(); unlock(); }).catch(function (e) { done(e.message); });
+    }, { bio: bioAvailable() ? function () { return Secure.bio.verify(); } : null, autoBio: true, bioDone: unlock, lockScreen: true });
+  }
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt > 5 * 60000 && S && S.settings.lockOnOpen) showAppLock();
+  });
+  // generic passphrase / text prompt. opts: { confirm, min, placeholder, bio, autoBio, bioDone, okText, note }
+  function passPrompt(title, sub, opts, onEnter) {
+    opts = opts || {};
+    var bg = document.createElement('div'); bg.className = 'modal-bg';
+    bg.innerHTML = '<div class="modal text-modal" role="dialog" aria-modal="true"><div class="pin-ic">🔑</div><h3>' + esc(title) + '</h3><div class="hint">' + esc(sub || '') + '</div>' +
+      (opts.bio ? '<button class="btn block bio-btn" id="ppBio" type="button">👆 Use fingerprint / Face ID</button>' : '') +
+      '<input id="ppIn" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="' + esc(opts.placeholder || 'Passphrase') + '" aria-label="Passphrase">' +
+      (opts.confirm ? '<input id="ppIn2" type="password" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Same passphrase again" aria-label="Confirm passphrase">' : '') +
+      (opts.note ? '<div class="hint">' + opts.note + '</div>' : '') +
+      '<div class="pin-err" id="ppErr"></div><div class="row"><button class="btn ghost grow" id="ppCancel" type="button">Cancel</button><button class="btn grow" id="ppOk" type="button">' + esc(opts.okText || 'OK') + '</button></div></div>';
+    document.body.appendChild(bg);
+    var entry = { modal: true, close: function () { bg.remove(); } };
+    sheetStack.push(entry);
+    function close() { var i = sheetStack.indexOf(entry); if (i >= 0) sheetStack.splice(i, 1); bg.remove(); }
+    var input = $('#ppIn', bg), err = $('#ppErr', bg); setTimeout(function () { if (!opts.bio) input.focus(); }, 50);
+    function go() {
+      var v = input.value, min = opts.min || 1;
+      if (v.length < min) { err.textContent = 'At least ' + min + ' characters'; return; }
+      if (opts.confirm && $('#ppIn2', bg).value !== v) { err.textContent = 'The two passphrases do not match'; return; }
+      $('#ppOk', bg).disabled = true; err.textContent = '…';
+      onEnter(v, function (e) { $('#ppOk', bg).disabled = false; if (e) { err.textContent = e; input.select(); } else close(); });
+    }
+    if (opts.bio) {
+      var run = function (auto) { err.textContent = ''; opts.bio().then(function () { close(); if (opts.bioDone) opts.bioDone(); }, function (e) { if (document.body.contains(bg)) err.textContent = auto && /cancel|timed out/i.test(e.message) ? 'Tap 👆 to try again, or type the passphrase' : e.message; }); };
+      $('#ppBio', bg).onclick = function () { run(false); };
+      if (opts.autoBio) setTimeout(function () { run(true); }, 250);
+    }
+    $('#ppOk', bg).onclick = go;
+    input.onkeydown = function (e) { if (e.key === 'Enter' && !opts.confirm) go(); };
+    if (opts.confirm) $('#ppIn2', bg).onkeydown = function (e) { if (e.key === 'Enter') go(); };
+    $('#ppCancel', bg).onclick = function () { close(); if (opts.onCancel) opts.onCancel(); };
     bg.onclick = function (e) { if (e.target === bg) close(); };
+  }
+  // unlock the API-key vault (passphrase, or fingerprint when linked), then cb()
+  function unlockKeys(cb) {
+    if (!window.Secure) return toast('Encryption is not available in this browser');
+    if (Secure.vault.isUnlocked()) return cb && cb();
+    if (!Secure.vault.exists()) { setTab('apikeys'); return; }
+    var bio = Secure.vault.hasBio() && Secure.bio.enrolled();
+    passPrompt('Unlock API keys', 'Your API keys are encrypted on this device. Enter the key-vault passphrase' + (bio ? ' or use your fingerprint' : '') + '.', { bio: bio ? function () { return Secure.vault.unlockWithBio(); } : null, autoBio: bio, bioDone: function () { toast('API keys unlocked'); if (cb) cb(); }, okText: 'Unlock' }, function (pass, done) {
+      Secure.vault.unlock(pass).then(function () { done(); toast('API keys unlocked'); if (cb) cb(); }, function (e) { done(e.message); });
+    });
   }
   function maskVal(v, kind) {
     v = String(v || ''); if (!v) return '';
@@ -3713,21 +4163,45 @@
   // ---------------- Analysis: sector-wise and more ----------------
   var anSec = 'sector', secJob = null;
   var AN_SECTIONS = [['sector', '🏭 Sector-wise'], ['industry', '🔧 Industry'], ['mcap', '📏 Market cap'], ['conc', '🎯 Concentration'], ['mix', '🧩 Asset mix'], ['fd', '🏦 FD ladder'], ['income', '💰 Income'], ['tax', '🧾 Tax view']];
-  function sectorOf(ys, sym) {
-    var o = (S.sectorOverride || {})[String(sym).toUpperCase()]; if (o) return { sector: o, industry: o, manual: true };
-    var c = (CACHE.sectors || {})[ys]; return c && c.sector ? c : null;
+  // 2.6: your choice > bundled NSE/BSE map (js/sectors.js) > Yahoo (if it answered) > company-name keywords
+  function holdingBySym(ys) { for (var i = 0; i < S.holdings.length; i++) { var h = S.holdings[i]; if (h.type === 'stock' && h.symbol && C.yahooSymbol(h.symbol, h.exchange) === ys) return h; } return null; }
+  function sectorOf(ys, sym, h) {
+    var key = C.cleanSymbol(sym || '').toUpperCase();
+    var o = (S.sectorOverride || {})[key] || (S.sectorOverride || {})[String(sym).toUpperCase()];
+    if (o) return typeof o === 'string' ? { sector: o, industry: o, manual: true } : { sector: o.sector, industry: o.industry || o.sector, manual: true };
+    h = h || holdingBySym(ys);
+    var q = CACHE.quotes[ys] || {};
+    var names = h ? [C.stockLabel(h), h.name, C.knownName(h.isin), C.knownName(h.symbol), q.name] : [q.name];
+    var st = window.Sectors ? Sectors.lookup(key, names.filter(Boolean)) : null;
+    if (st && !st.guess) return st;
+    var c = (CACHE.sectors || {})[ys]; if (c && c.sector) return c;
+    return st || null;
+  }
+  function mfCatOf(h) {
+    var o = (S.sectorOverride || {})['MF:' + (h.schemeCode || h.name)];
+    if (o) return { sector: o.sector || o, industry: o.industry || o.sector || o, manual: true };
+    return window.Sectors ? Sectors.mfCategory(h.name, h.category) : { sector: 'Mutual funds', industry: 'Mutual funds' };
+  }
+  function sectorLineHtml(h) {
+    if (!h) return '';
+    if (h.type === 'stock') {
+      var s = sectorOf(C.yahooSymbol(h.symbol, h.exchange), h.symbol, h);
+      return '<div class="sec-line">🏭 <b>' + esc(s ? s.sector : 'Unclassified') + '</b>' + (s && s.industry && s.industry !== s.sector ? ' · ' + esc(s.industry) : '') + (s && s.manual ? ' <span class="badge">set by you</span>' : (s && s.guess ? ' <span class="badge">from name</span>' : '')) + ' <button type="button" class="btn sm ghost" data-setsec="' + esc(h.symbol) + '">✎ Sector</button></div>';
+    }
+    if (h.type === 'mf') { var c = mfCatOf(h); return '<div class="sec-line">🧺 <b>' + esc(c.sector) + '</b> · ' + esc(c.industry) + '</div>'; }
+    return '';
   }
   function ensureSectors() {
     if (secJob) return secJob;
     CACHE.sectors = CACHE.sectors || {};
-    var need = stockSymbols().filter(function (ys) { var c = CACHE.sectors[ys]; return !c || (!c.sector && Date.now() - (c.t || 0) > 7 * DAYMS); });
+    var need = stockSymbols().filter(function (ys) { var st = sectorOf(ys, ys.replace(/\.(NS|BO)$/, '')); if (st && !st.guess) return false; var c = CACHE.sectors[ys]; return !c || (!c.sector && Date.now() - (c.t || 0) > 7 * DAYMS); }).slice(0, 40);
     if (!need.length) return Promise.resolve();
     secJob = pool(need, 3, function (ys) {
       return yahoo('/v1/finance/search?q=' + encodeURIComponent(ys) + '&quotesCount=3&newsCount=0').then(function (t) {
         var j = JSON.parse(t), q = (j.quotes || []).filter(function (x) { return x.symbol === ys; })[0] || (j.quotes || [])[0] || {};
         CACHE.sectors[ys] = { sector: q.sectorDisp || q.sector || '', industry: q.industryDisp || q.industry || '', t: Date.now() };
       }).catch(function () { CACHE.sectors[ys] = { sector: '', industry: '', t: Date.now() }; });
-    }).then(function () { secJob = null; saveCache(); if (tab === 'analysis') render(true); });
+    }).then(function () { secJob = null; saveCache(); if (tab === 'analysis' || tab === 'dashboard') render(true); });
     return secJob;
   }
   function groupStocks(agg, key) {
@@ -3834,14 +4308,22 @@
     after.forEach(function (f) { f(); });
   }
   function setSectorFlow(agg) {
-    picker('Which stock?', agg.map(function (a) { var s = sectorOf(a.ys, a.symbol); return { label: a.label || a.symbol, sub: s ? s.sector + (s.manual ? ' (set by you)' : '') : 'Unclassified', value: a.symbol }; }), function (sym) {
-      var known = {}; Object.keys(CACHE.sectors || {}).forEach(function (k) { var s = CACHE.sectors[k].sector; if (s) known[s] = 1; });
-      ['Financial Services', 'Technology', 'Energy', 'Consumer Defensive', 'Consumer Cyclical', 'Healthcare', 'Industrials', 'Basic Materials', 'Utilities', 'Real Estate', 'Communication Services'].forEach(function (s) { known[s] = 1; });
-      picker('Sector for ' + sym, Object.keys(known).sort().map(function (s) { return { label: s, value: s }; }).concat([{ label: '↺ Use Yahoo’s sector', value: '__clear' }]), function (sec) {
-        S.sectorOverride = S.sectorOverride || {};
-        if (sec === '__clear') delete S.sectorOverride[sym.toUpperCase()]; else S.sectorOverride[sym.toUpperCase()] = sec;
-        save(); render(true);
-      });
+    var list = agg.slice().sort(function (a, b) { var x = sectorOf(a.ys, a.symbol), y = sectorOf(b.ys, b.symbol); return (x && !x.guess ? 1 : 0) - (y && !y.guess ? 1 : 0) || b.value - a.value; });
+    picker('Which stock?', list.map(function (a) { var s = sectorOf(a.ys, a.symbol); return { label: a.label || a.symbol, sub: s ? s.sector + (s.industry && s.industry !== s.sector ? ' · ' + s.industry : '') + (s.manual ? ' (set by you)' : (s.guess ? ' (guessed from name)' : '')) : 'Unclassified', value: a.symbol }; }), function (sym) { setSectorFor(sym); });
+  }
+  function setSectorFor(sym, onDone) {
+    var key = C.cleanSymbol(sym).toUpperCase();
+    var known = {}; (window.Sectors ? Sectors.LIST : []).forEach(function (s) { known[s] = 1; });
+    Object.keys(CACHE.sectors || {}).forEach(function (k) { var s = CACHE.sectors[k].sector; if (s) known[s] = 1; });
+    picker('Sector for ' + key, Object.keys(known).sort().map(function (s) { return { label: s, value: s }; }).concat([{ label: '↺ Automatic (built-in list)', value: '__clear' }]), function (sec) {
+      S.sectorOverride = S.sectorOverride || {};
+      if (sec === '__clear') { delete S.sectorOverride[key]; save(); toast(key + ': automatic sector'); if (onDone) onDone(); render(true); return; }
+      var inds = {};
+      stockSymbols().forEach(function (ys) { var s = sectorOf(ys, ys.replace(/\.(NS|BO)$/, '')); if (s && s.sector === sec && s.industry) inds[s.industry] = 1; });
+      var opts = Object.keys(inds).sort().map(function (n) { return { label: n, value: n }; });
+      var fin = function (ind) { S.sectorOverride[key] = { sector: sec, industry: ind || sec }; save(); toast(key + ': ' + sec + (ind && ind !== sec ? ' · ' + ind : '')); if (onDone) onDone(); render(true); };
+      if (!opts.length) return fin(sec);
+      picker('Industry for ' + key, opts.concat([{ label: 'Same as sector (' + sec + ')', value: '' }]), fin);
     });
   }
 
@@ -3980,11 +4462,35 @@
   // dashboard: extra allocation views next to Asset allocation
   var DASH_ALLOC = [['sector', '🏭 Sector'], ['industry', '🔧 Industry'], ['person', '👪 Person'], ['broker', '🏦 Broker / account'], ['equity', '📈 Stocks vs funds vs FD'], ['mcap', '📏 Market cap'], ['fdbank', '🏛 FD by bank']];
   var dashAlloc = 'sector';
+  // 2.6: per-card asset-class chips (unset = follow the menu's Asset type filter)
+  function cardCls(k) { var cc = S.settings.cardCls || {}; return cc[k] !== undefined && cc[k] !== null ? cc[k] : (clsApplies() ? clsFilter : ''); }
+  function cardSummary(k, tDefault) { var c = cardCls(k), g = clsApplies() ? clsFilter : ''; return c === g ? tDefault : C.summarize(S, ctx(), scopeOpts(c)); }
+  function clsChipsHtml(k) { var cur = cardCls(k); return '<div class="chips cls-chips" data-ccard="' + k + '">' + VIEW_CLS.map(function (c) { return '<button type="button" class="chip sm' + (cur === c[0] ? ' on' : '') + '" data-ccls="' + c[0] + '">' + (c[0] ? c[1] : '🧩 All') + '</button>'; }).join('') + '</div>'; }
+  function clsTitle(k) { var c = cardCls(k); return c ? ' · ' + esc(viewClsLabel(c)) : ''; }
+  function topHoldingItems(tt, aggPre) {
+    var out = [], agg = aggPre || A.aggregateStocks(tt.rows, CACHE.quotes, CACHE.stats);
+    agg.forEach(function (a) { out.push({ label: a.label || a.symbol, value: a.value, attr: ' data-sym="' + esc(a.ys) + '"' }); });
+    var mf = {};
+    tt.rows.forEach(function (r) {
+      if (r.type === 'stock' || !(r.value > 0)) return;
+      if (r.type === 'mf') { var k = 'mf:' + (r.h.schemeCode || r.name); if (!mf[k]) { mf[k] = { label: '🧺 ' + r.name, value: 0, attr: ' data-topid="' + esc(r.id) + '"' }; out.push(mf[k]); } mf[k].value += r.value; }
+      else out.push({ label: (r.type === 'fd' ? '🏦 ' + (r.h.bank || 'FD') + (r.m.fd && r.m.fd.maturityDate ? ' · ' + C.fmtDate(r.m.fd.maturityDate) : '') : (CLASS_ICON[r.cls] || '💼') + ' ' + r.name) + ' · ' + r.member, value: r.value, attr: ' data-topid="' + esc(r.id) + '"' });
+    });
+    return out.sort(function (a, b) { return b.value - a.value; });
+  }
   function dashAllocItems(t, agg) {
     var map = {}, add = function (k, v) { if (v > 0) map[k] = (map[k] || 0) + v; };
     if (dashAlloc === 'sector' || dashAlloc === 'industry') {
       ensureSectors();
-      agg.forEach(function (a) { var s = sectorOf(a.ys, a.symbol); add(s ? (dashAlloc === 'industry' ? (s.industry || s.sector) : s.sector) : 'Unclassified', a.value); });
+      var ind = dashAlloc === 'industry';
+      agg.forEach(function (a) { var s = sectorOf(a.ys, a.symbol); add(s ? (ind ? (s.industry || s.sector) : s.sector) : 'Unclassified', a.value); });
+      // 2.6: funds by category (equity / debt / hybrid…), FDs and other assets get their own slices instead of "Unclassified"
+      t.rows.forEach(function (r) {
+        if (r.type === 'stock') return;
+        if (r.type === 'mf') { var c = mfCatOf(r.h); add(ind ? 'MF · ' + c.industry : c.sector, r.value); }
+        else if (r.type === 'fd') add(ind ? 'FD · ' + (r.h.bank || 'Bank') : 'Fixed deposits', r.value);
+        else add(C.CLASS_LABEL[r.cls] || 'Other', r.value);
+      });
     } else if (dashAlloc === 'person') {
       t.rows.forEach(function (r) { var m = member(r.memberId), p = m && person(m.personId); add(p ? p.name : 'Unassigned', r.value); });
     } else if (dashAlloc === 'broker') {
@@ -3999,7 +4505,7 @@
       t.rows.forEach(function (r) { if (r.type === 'fd') add(r.h.bank || 'FD', r.value); });
     }
     return Object.keys(map).map(function (k) { return { label: k, value: map[k] }; }).sort(function (a, b) { return b.value - a.value; })
-      .map(function (it, i) { it.color = it.label === 'Unclassified' ? '#999' : Charts.PALETTE[i % Charts.PALETTE.length]; return it; });
+      .map(function (it, i) { it.color = it.label === 'Unclassified' ? '#999' : (it.label === 'Fixed deposits' ? CLASS_COLOR.fd : Charts.PALETTE[i % Charts.PALETTE.length]); return it; });
   }
 
 
@@ -4395,9 +4901,12 @@
     window.addEventListener('resize', function () { clearTimeout(rzT); rzT = setTimeout(function () { var w = isWide(); if (w !== wasWide) { wasWide = w; closeDrawer(); render(true); } else if (tab === 'dashboard' || tab === 'reports') render(true); }, 200); });
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && (sheetStack.length || $('.modal-bg') || document.body.classList.contains('drawer-open'))) window.__onBack(); });
     var qt = (location.search.match(/[?&]tab=(\w+)/) || [])[1];
-    if (qt && /^(dashboard|holdings|stocks|mfs|fds|reports|news|import|settings|family|analysis|profiles|docs)$/.test(qt)) tab = qt;
+    if (qt && /^(dashboard|holdings|stocks|mfs|fds|reports|news|import|settings|family|analysis|profiles|docs|apikeys)$/.test(qt)) tab = qt;
     setTab(tab); renderDrawerScope(); renderInstallTop();
+    showAppLock(); // 2.6: optional lock when the app opens (PIN always works, fingerprint optional)
     hideSplash();
+    document.addEventListener('click', function (e) { var b = e.target && e.target.closest && e.target.closest('[data-act="unlockkeys"]'); if (b) { e.preventDefault(); unlockKeys(function () { refreshAll({ force: true }); }); } });
+    if (/[?&]code=/.test(location.search)) setTimeout(finishDropboxAuth, appLocked ? 0 : 300);
     setupBack();
     setTimeout(notifyDueFds, 2500);
     document.addEventListener('visibilitychange', function () { if (!document.hidden) notifyDueFds(); });
@@ -4417,6 +4926,6 @@
       if (!document.hidden && CACHE.lastRefresh && Date.now() - CACHE.lastRefresh > 60000 && (C.isMarketOpen() || Date.now() - CACHE.lastRefresh > 3600000)) refreshAll();
     });
   }
-  window.__app = { state: function () { return S; }, openForm: function (t, h) { openForm(t, h); }, refreshAll: refreshAll, httpGet: httpGet, exchangeQuote: exchangeQuote, EX: EX, setScope: setScope, setTab: function (t) { setTab(t); }, openProfile: function (id) { openProfile(id); }, openSyncPreview: openSyncPreview, openPreview: function (r) { openPreview(r); }, openStockSheet: function (id, o) { openStockSheet(id, o); }, setHoldView: function (v) { S.settings.holdView = v; render(); }, cache: function () { return CACHE; } };
+  window.__app = { secure: function () { return window.Secure; }, live: function () { return LIVE; }, setCls: function (c) { setClsFilter(c); }, sectorOf: function (ys, sym) { return sectorOf(ys, sym); }, appLocked: function () { return appLocked; }, unlockKeys: function (cb) { unlockKeys(cb); }, state: function () { return S; }, openForm: function (t, h) { openForm(t, h); }, refreshAll: refreshAll, httpGet: httpGet, exchangeQuote: exchangeQuote, EX: EX, setScope: setScope, setTab: function (t) { setTab(t); }, openProfile: function (id) { openProfile(id); }, openSyncPreview: openSyncPreview, openPreview: function (r) { openPreview(r); }, openStockSheet: function (id, o) { openStockSheet(id, o); }, setHoldView: function (v) { S.settings.holdView = v; render(); }, cache: function () { return CACHE; } };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot); else boot();
 })();
