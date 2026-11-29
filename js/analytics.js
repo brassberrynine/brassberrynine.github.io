@@ -6,6 +6,20 @@
   var DAY = 86400000;
   function fin(v) { return typeof v === 'number' && isFinite(v); }
 
+
+  // ---------- period references (IST): start of this calendar year and of this calendar quarter ----------
+  function monthKeyIST(ms) { var d = new Date(ms + 5.5 * 3600000 + 12 * 3600000); return d.getUTCFullYear() + '-' + ('0' + (d.getUTCMonth() + 1)).slice(-2); }
+  function periodRefs(now) {
+    var d = new Date((now || Date.now()) + 5.5 * 3600000), y = d.getUTCFullYear(), m = d.getUTCMonth(), q = Math.floor(m / 3);
+    var qm = q * 3 - 1, qy = y; if (qm < 0) { qm = 11; qy = y - 1; }
+    return {
+      year: y, quarter: q + 1,
+      yeKey: String(y), qeKey: y + 'Q' + (q + 1),
+      yeMonth: (y - 1) + '-12', qeMonth: qy + '-' + ('0' + (qm + 1)).slice(-2),
+      yStart: Date.UTC(y, 0, 1) - 5.5 * 3600000, qStart: Date.UTC(y, q * 3, 1) - 5.5 * 3600000
+    };
+  }
+
   // ---------- Yahoo v7 spark (range=max&interval=1mo): all-time high/low on monthly closes ----------
   // Shape: { spark: { result: [ { symbol, response: [ { meta, timestamp:[..], indicators:{quote:[{close:[..]}]} } ] } ] } }
   function parseSparkStats(json) {
@@ -33,6 +47,15 @@
       if (!isFinite(s.ath)) s.ath = NaN; if (!isFinite(s.atl)) s.atl = NaN;
       if (fin(s.high52) && s.high52 >= s.athClose) s.athDate = 0; // within the last year (exact day unknown)
       if (fin(s.low52) && s.low52 <= s.atlClose) s.atlDate = 0;
+      // closes at the start of this calendar year / quarter (monthly bar of the month before) for YTD / QTD returns
+      var ref = periodRefs();
+      for (var k = 0; k < cl.length; k++) {
+        if (!fin(cl[k]) || cl[k] <= 0 || !ts[k]) continue;
+        var mk = monthKeyIST(ts[k] * 1000);
+        if (mk === ref.yeMonth) s.yeClose = cl[k];
+        if (mk === ref.qeMonth) s.qeClose = cl[k];
+      }
+      s.yeKey = ref.yeKey; s.qeKey = ref.qeKey;
       out[r.symbol] = s;
     });
     return out;
@@ -348,7 +371,7 @@
     parseNseDate: parseNseDate, nseDateParam: nseDateParam, dividendAmount: dividendAmount, actionType: actionType,
     parseNseActions: parseNseActions, parseNseEvents: parseNseEvents, dedupeEvents: dedupeEvents, dividendIncome: dividendIncome,
     parseScreenerShareholding: parseScreenerShareholding, shareholdingChange: shareholdingChange,
-    xirr: xirr, portfolioXirr: portfolioXirr, insights: insights, squarify: squarify, heatColor: heatColor, NEAR: NEAR
+    xirr: xirr, portfolioXirr: portfolioXirr, periodRefs: periodRefs, monthKeyIST: monthKeyIST, insights: insights, squarify: squarify, heatColor: heatColor, NEAR: NEAR
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = A;
   else root.Analytics = A;

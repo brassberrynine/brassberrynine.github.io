@@ -127,24 +127,40 @@
     return P * Math.pow(1 + r / n, n * years);
   }
 
+  // Solve the annual rate (%) that turns P into M over `years` with the given compounding (bisection).
+  function fdSolveRate(P, M, years, comp) {
+    if (!(P > 0) || !(M > P) || !(years > 0)) return NaN;
+    var lo = 0.001, hi = 40;
+    for (var i = 0; i < 80; i++) { var mid = (lo + hi) / 2; if (fdAmountAt(P, mid, years, comp) > M) hi = mid; else lo = mid; }
+    return Math.round((lo + hi) / 2 * 1000) / 1000;
+  }
+  // FD calculator. Needs principal + start date + tenure; the rate comes from fd.rate, or is solved from the
+  // receipt's maturity amount when the rate is missing. Compounding defaults to quarterly (Indian bank standard).
   function fdValue(fd, asOf) {
     var P = +fd.principal || 0;
     var start = parseDate(fd.startDate);
     var mat = fdMaturityDate(fd);
-    var now = asOf ? parseDate(asOf) : new Date();
-    if (!start || !mat) return { current: P, maturity: P, maturityDate: null, matured: false, interestEarned: 0 };
+    var now = asOf ? (asOf instanceof Date ? asOf : parseDate(asOf)) : new Date();
+    var comp = fd.compounding || 'quarterly';
+    if (!start || !mat) return { current: P, maturity: +fd.maturityAmount > P ? +fd.maturityAmount : P, maturityDate: null, matured: false, interestEarned: 0, interestAtMaturity: 0, rate: +fd.rate || 0, compounding: comp, incomplete: true };
     var totalYears = (+fd.tenureMonths || 0) / 12 + (+fd.tenureDays || 0) / 365;
     var span = mat - start;
     var elapsedYears = span > 0 ? totalYears * Math.max(0, Math.min(now, mat) - start) / span : 0;
-    var comp = fd.compounding || 'quarterly';
-    var maturity = fdAmountAt(P, fd.rate, totalYears, comp);
-    var current = fdAmountAt(P, fd.rate, elapsedYears, comp);
+    var rate = +fd.rate || 0, derived = false;
+    if (!(rate > 0) && +fd.maturityAmount > P && P > 0) { var rr = fdSolveRate(P, +fd.maturityAmount, totalYears, comp); if (isFinite(rr)) { rate = rr; derived = true; } }
+    var maturity = fdAmountAt(P, rate, totalYears, comp);
+    var current = fdAmountAt(P, rate, elapsedYears, comp);
     return {
       current: current,
       maturity: maturity,
       maturityDate: mat,
       matured: now >= mat,
       interestEarned: current - P,
+      interestAtMaturity: maturity - P,
+      rate: rate, rateDerived: derived, compounding: comp,
+      // effective annual yield of the compounding frequency (e.g. 7.10% quarterly = 7.29% a year)
+      yield: totalYears > 0 && P > 0 ? (Math.pow(maturity / P, 1 / totalYears) - 1) * 100 : 0,
+      totalDays: Math.round(span / DAY), elapsedDays: Math.max(0, Math.round((Math.min(now, mat) - start) / DAY)),
       daysLeft: Math.max(0, Math.ceil((mat - now) / DAY))
     };
   }
@@ -1123,10 +1139,42 @@
     return !!h && h.type === 'stock' && isCodeLike(stockLabel(h));
   }
 
+  // ---------- market-cap buckets (SEBI / AMFI convention) ----------
+  // Large = top 100 listed companies by full market cap, Mid = 101–250, Small = 251–500, Micro = everything after 500.
+  // No market-cap feed is available to the app, so this is a built-in snapshot of well-known NSE symbols, based on the
+  // AMFI half-yearly list (approx. H2 2025). Buckets change every six months: the user can override any stock
+  // (state.capOverride[SYMBOL]); stocks not in the list show as 'Unclassified' until classified.
+  var CAP_LARGE = 'RELIANCE HDFCBANK TCS BHARTIARTL ICICIBANK SBIN INFY BAJFINANCE HINDUNILVR ITC LICI LT HCLTECH KOTAKBANK SUNPHARMA MARUTI M&M AXISBANK ULTRACEMCO NTPC BAJAJFINSV HAL ONGC ADANIPORTS TITAN ADANIENT BEL POWERGRID DMART WIPRO JSWSTEEL TATAMOTORS TMPV TMCV BAJAJ-AUTO COALINDIA ETERNAL ZOMATO ASIANPAINT NESTLEIND ADANIPOWER TRENT IOC TATASTEEL SBILIFE JIOFIN HINDZINC GRASIM DLF EICHERMOT VEDL HDFCLIFE TECHM LTIM VBL DIVISLAB IRFC BAJAJHLDNG PIDILITIND ADANIGREEN HINDALCO AMBUJACEM LODHA BPCL BRITANNIA PFC TVSMOTOR CHOLAFIN GODREJCP TATAPOWER SIEMENS ENRIN ABB CIPLA BANKBARODA PNB GAIL SHRIRAMFIN HDFCAMC MAZDOCK TORNTPHARM RECLTD UNIONBANK INDHOTEL CGPOWER ADANIENSOL SOLARINDS DRREDDY APOLLOHOSP ICICIGI BOSCHLTD INDIGO MOTHERSON CANBK JINDALSTEL ZYDUSLIFE DABUR SHREECEM HAVELLS BAJAJHFL IOB POLYCAB NAUKRI HYUNDAI TATACONSUM SWIGGY INDUSTOWER ICICIPRULI BHEL MUTHOOTFIN UNITDSPR MCDOWELL-N HEROMOTOCO TATAMTRDVR LUPIN';
+  var CAP_MID = 'AUROPHARMA PERSISTENT COFORGE DIXON BSE CUMMINSIND MAXHEALTH SUZLON PAYTM YESBANK IDFCFIRSTB AUBANK FEDERALBNK INDIANB BANKINDIA MAHABANK UCOBANK CENTRALBK MARICO COLPAL TIINDIA ASHOKLEY BHARATFORG MRF BALKRISIND APOLLOTYRE SRF PIIND UPL POLICYBZR NHPC IRCTC RVNL OIL HINDPETRO PETRONET IGL GODREJPROP OBEROIRLTY PRESTIGE PHOENIXLTD VOLTAS BLUESTARCO KEI SUPREMEIND ASTRAL APLAPOLLO JSWENERGY TORNTPOWER NMDC SAIL NATIONALUM HINDCOPPER LICHSGFIN MFSL ABCAPITAL LTF M&MFIN SUNDARMFIN POONAWALLA IREDA HUDCO SJVN COCHINSHIP BDL GMRAIRPORT GMRINFRA CONCOR OFSS MPHASIS LTTS TATAELXSI KPITTECH TATACOMM IDEA ALKEM MANKIND GLENMARK BIOCON IPCALAB LAURUSLABS ABBOTINDIA GLAXO FORTIS NYKAA PAGEIND JUBLFOOD UBL BERGEPAINT KALYANKJIL ESCORTS EXIDEIND SONACOMS UNOMINDA SCHAEFFLER TIMKEN SKFINDIA THERMAX ACC DALBHARAT JKCEMENT COROMANDEL DEEPAKNTR TATACHEM GUJGASLTD ATGL PATANJALI AWL CDSL MOTILALOFS NAM-INDIA 360ONE KAYNES WAAREEENER PREMIERENE NTPCGREEN HDBFS ITCHOTELS JSWINFRA LINDEINDIA GODREJIND TATAINVEST HONAUT 3MINDIA EMAMI PGHH GILLETTE POWERINDIA NLCINDIA APARINDS ENDURANCE CRISIL MCX DELHIVERY SBICARD PFIZER AJANTPHARM GLAND SYNGENE NATCOPHARM JBCHEPHARM TATATECH KPRMILL HAVELLS PERSISTENT ZFCVINDIA BHARTIHEXA LLOYDSME OLAELEC VMM ABREL INDUSINDBK BANDHANBNK COHANCE NUVAMA ANANDRATHI IKS GODFRYPHLP RADICO VISHAL FIRSTCRY ACMESOLAR IXIGO ABFRL ABLBL ICICIAMC MOTHERSUMI ASAHIINDIA';
+  var CAP_SMALL = 'HFCL IRCON NBCC RAILTEL ANGELONE CAMS KFINTECH IEX BSOFT SONATSOFTW ZENSARTECH CYIENT TANLA ROUTE HAPPSTMNDS RBLBANK CUB KARURVYSYA J&KBANK UJJIVANSFB EQUITASBNK MANAPPURAM IIFL CREDITACC AAVAS CHAMBLFERT GNFC RCF NFL DEEPAKFERT BEML GRSE DATAPATTNS MTARTECH ASTRAMICRO ZENTEC TITAGARH JWL TEXRAIL RITES IRB NCC KEC KPIL ENGINERSIN MOIL GMDCLTD JBMA OLECTRA ARE&M AMARAJABAT CEATLTD JKTYRE TRIDENT WELSPUNLIV RAYMOND VGUARD CROMPTON AMBER BLUEDART CASTROLIND GRAPHITE HEG PCBL BIRLACORPN RAMCOCEM INDIACEM NUVOCO JKLAKSHMI CENTURYPLY GREENPANEL KAJARIACER CERA SUPRAJIT CRAFTSMAN SAMMAANCAP INDIAMART JUSTDIAL AFFLE NAZARA LATENTVIEW MASTEK INTELLECT NEWGEN BIRLASOFT ECLERX SAREGAMA PVRINOX ZEEL SUNTV NETWORK18 TV18BRDCST DEVYANI SAPPHIRE WESTLIFE BIKAJI METROBRAND CAMPUS VIPIND RELAXO BATAINDIA VSTIND GODFRY RENUKA BALRAMCHIN TRIVENI EIDPARRY CCL TATACOFFEE AVANTIFEED APLLTD ERIS GRANULES ALEMBICLTD CAPLIPOINT SUVENPHAR SANOFI ASTERDM NH RAINBOW KIMS MEDANTA METROPOLIS LALPATHLAB THYROCARE POLYMED VIJAYA FINEORG NAVINFLUOR CLEAN ATUL SUMICHEM BASF ALKYLAMINE AARTIIND VINATIORGA GALAXYSURF ROSSARI JUBLINGREA HSCL CHEMPLASTS EPL GPPL ADANIPOWER GESHIP SCI ALLCARGO MAHLIFE SOBHA BRIGADE SUNTECK KOLTEPATIL PURVA ANANTRAJ SIGNATURE ARVIND GOKEX PNBHOUSING CANFINHOME HOMEFIRST APTUS REPCOHOME IFCI TMB CSBBANK SOUTHBANK DCBBANK ESAFSFB SURYODAY UTKARSHBNK JMFINANCIL EDELWEISS ICRA CARERATING GICRE NIACL STARHEALTH MAXFIN CHOLAHLDNG KIRLOSENG KIRLOSBROS ELGIEQUIP AIAENG CARBORUNIV GRINDWELL TIMKEN ESABINDIA TRITURBINE PRAJIND ISGEC HBLENGINE GRAVITA HINDZINC JSL JINDALSAW WELCORP RATNAMANI SHYAMMETL APLAPOLLO MSUMI SUNDRMFAST GABRIEL LUMAXTECH MINDACORP SANSERA ZFCVINDIA SWANENERGY GSPL MGL INOXWIND INOXGREEN KPIGREEN BORORENEW STERLINWIL SJVN JPPOWER RPOWER RELINFRA RTNPOWER IEX PTC CESC';
+  var CAP_MAP = null;
+  function capMap() {
+    if (CAP_MAP) return CAP_MAP;
+    CAP_MAP = {};
+    [['small', CAP_SMALL], ['mid', CAP_MID], ['large', CAP_LARGE]].forEach(function (x) { x[1].split(/\s+/).forEach(function (s) { if (s) CAP_MAP[s] = x[0]; }); }); // larger bucket wins on a duplicate
+    return CAP_MAP;
+  }
+  var CAP_LABEL = { large: 'Large cap', mid: 'Mid cap', small: 'Small cap', micro: 'Micro cap', etf: 'ETF / index fund', none: 'Unclassified' };
+  var CAP_ORDER = ['large', 'mid', 'small', 'micro', 'etf', 'none'];
+  var CAP_COLOR = { large: '#3d6bff', mid: '#00b894', small: '#fdcb6e', micro: '#e17055', etf: '#a685ff', none: '#9aa1ad' };
+  // h: a stock holding (or {symbol, name}); overrides: state.capOverride ({SYMBOL: 'large'|'mid'|'small'|'micro'|'etf'})
+  function capOf(h, overrides) {
+    var sym = cleanSymbol((h && (h.symbol || h.isin)) || '').toUpperCase();
+    var o = overrides && (overrides[sym] || (h && h.isin && overrides[cleanSymbol(h.isin).toUpperCase()]));
+    if (o && CAP_LABEL[o]) return o;
+    if (/(BEES|ETF|IETF|NIFTY|SENSEX|LIQUID|GOLD1|SILVER1)$/.test(sym) || /\bETF\b/i.test((h && h.name) || '')) return 'etf';
+    var m = capMap();
+    if (m[sym]) return m[sym];
+    // ISIN / BSE code: try the resolved company name against known symbols (e.g. NLC India -> NLCINDIA)
+    var nm = String(stockName(h || {}) || '').toUpperCase().replace(/\b(LTD|LIMITED|INDIA LTD)\b\.?/g, '').replace(/[^A-Z0-9&]/g, '');
+    if (nm && m[nm]) return m[nm];
+    return 'none';
+  }
+
   var Core = {
     num: num, fmtINR: fmtINR, fmtShort: fmtShort, fmtNum: fmtNum, fmtPct: fmtPct,
     parseDate: parseDate, isoDate: isoDate, addMonths: addMonths, fmtDate: fmtDate, isMarketOpen: isMarketOpen, istNow: istNow,
-    yahooSymbol: yahooSymbol, fdValue: fdValue, fdMaturityDate: fdMaturityDate, fdAmountAt: fdAmountAt,
+    yahooSymbol: yahooSymbol, fdValue: fdValue, fdSolveRate: fdSolveRate, fdMaturityDate: fdMaturityDate, fdAmountAt: fdAmountAt,
     stockMetrics: stockMetrics, mfMetrics: mfMetrics, otherMetrics: otherMetrics, holdingRow: holdingRow, summarize: summarize,
     sortRows: sortRows, filterRows: filterRows, CLASS_LABEL: CLASS_LABEL, assetClass: assetClass,
     parseYahooChart: parseYahooChart, parseYahooSearch: parseYahooSearch, parseMfLatest: parseMfLatest, parseAmfiNav: parseAmfiNav,
@@ -1138,7 +1186,8 @@
     detectSource: detectSource, brokerLabels: brokerLabels, setCustomBrokers: setCustomBrokers, brokerKind: brokerKind, sheetMeta: sheetMeta, textMeta: textMeta, parseHoldingReport: parseHoldingReport, cleanSecName: cleanSecName, personNameGuess: personNameGuess, folderKindGuess: folderKindGuess, folderBrokerGuess: folderBrokerGuess,
     ENTITIES: ENTITIES, entityGuess: entityGuess, personKey: personKey, holdingKey: holdingKey, mergeDrafts: mergeDrafts, snapshotDiff: snapshotDiff,
     parseNseQuote: parseNseQuote, parseBseHeader: parseBseHeader, parseBseSearch: parseBseSearch, parseIstStamp: parseIstStamp,
-    isIsin: isIsin, isCodeLike: isCodeLike, knownName: knownName, stockName: stockName, stockLabel: stockLabel, needsName: needsName, setNameMap: setNameMap, KNOWN_NAMES: KNOWN_NAMES
+    isIsin: isIsin, isCodeLike: isCodeLike, knownName: knownName, stockName: stockName, stockLabel: stockLabel, needsName: needsName, setNameMap: setNameMap, KNOWN_NAMES: KNOWN_NAMES,
+    capOf: capOf, CAP_LABEL: CAP_LABEL, CAP_ORDER: CAP_ORDER, CAP_COLOR: CAP_COLOR
   };
 
   if (typeof module !== 'undefined' && module.exports) module.exports = Core;

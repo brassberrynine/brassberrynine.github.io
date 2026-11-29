@@ -1,10 +1,15 @@
 {
-  "version": "2.4.0",
+  "version": "2.5.0",
   "notes": [
-    "Stocks show the company name instead of an ISIN or number (e.g. NLC India instead of INE589A01014) in holdings, dashboard, advances / declines, heatmaps, reports and analysis; the ISIN stays as small detail",
-    "Market indices (Nifty 50, Sensex, Bank Nifty, sector indices…) shown as a colour heatmap: green / red by today's % change",
-    "Back on Home always asks: Exit Dugar Portfolio? Yes / No (also in the installed app); Menu › Exit app",
-    "Three layouts in Settings › Appearance: Classic, Compact and Cards / grid (big tiles with bottom navigation)",
-    "Dugar Family welcome screen when the app opens (tap to skip)"
+    "Cards and grids fixed on phones and computers in all three layouts (the Cards / grid layout no longer squeezes everything into a narrow column); wide tables scroll inside their card",
+    "Market cap split: Large / Mid / Small / Micro (SEBI / AMFI ranks) as a chart and filter in Stocks, Analysis › Market cap and the dashboard; set the bucket for any stock yourself",
+    "Exit asks Yes / No every time (Menu › Exit app and back on Home), now also on Android Chrome where back used to slip past the question",
+    "Dugar Portfolio name with “Dugar Family Portfolio” below it in the header, splash and installed-app name",
+    "Separate Stocks, Mutual funds and Fixed deposits menus, each with its own list, totals and charts (All holdings stays)",
+    "Heatmaps for the whole family and each person: red = loss, green = gain, by today’s change or overall P&L %, plus a family heatmap per person",
+    "Net worth returns on the dashboard: this year, this quarter and yearly (XIRR / CAGR) for the family and each person",
+    "Stock-market banner on the Home screen",
+    "FD calculator: from the principal works out maturity amount, interest and today’s value (quarterly compounding by default); rate or principal worked out from the maturity amount",
+    "PAN / Aadhaar from a photo or PDF fills name, father’s name, DOB, gender, PAN, Aadhaar (masked) and address; you check and edit before saving. All on the device"
   ]
 }
