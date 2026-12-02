@@ -30,6 +30,7 @@ self.addEventListener('fetch', function (e) {
   var url = new URL(req.url);
   if (url.origin !== self.location.origin) return; // APIs and relays: network only
   if (/version\.json$/.test(url.pathname)) return;   // update check: always network
+  if (/^\/market-view(\/|$)/.test(url.pathname)) return; // separate app in the market-view repo: not ours
   if (req.mode === 'navigate') {
     // app shell for navigations (works offline); falls back to network for unknown pages
     e.respondWith(caches.match('index.html', { cacheName: VERSION, ignoreSearch: true }).then(function (r) { return r || fetch(req); }));
